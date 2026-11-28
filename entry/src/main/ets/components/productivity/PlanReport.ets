@@ -1,9 +1,12 @@
 import { common } from '@kit.AbilityKit';
+import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { PlanAnalysis } from '../../application/PlanAnalysis';
 import { MaterialRow, MaterialGroup } from '../../application/MaterialInventory';
 import { exportFilename, saveExport } from '../../application/FileExportService';
 import { renderExport, encodeExport, ExportSettings } from '../../application/ExportRenderer';
+import { inventoryCsv } from '../../application/InventoryCsv';
+import { getObjectImagePath } from '../catalog/ObjectImageAssets';
 import { preloadObjectImages } from '../catalog/ObjectImageLoader';
 import { PlanThumbnail } from '../plan/PlanThumbnail';
 import { Studio } from '../StudioTheme';
@@ -53,12 +56,19 @@ export struct PlanReport {
   @State dimensions: boolean = true;
   @State title: boolean = true;
   @State issues: boolean = true;
+  @State query: string = '';
+  @State category: string = '';
+  @State visibleMaterials: MaterialRow[] = [];
   @State status: string = '';
   @State failed: boolean = false;
   private active: boolean = true;
   private contentScroller: Scroller = new Scroller();
   private preview: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private previewWidth: number = 0;
+
+  aboutToAppear(): void {
+    this.updateMaterials('', '');
+  }
 
   aboutToDisappear(): void {
     this.active = false;
@@ -99,6 +109,9 @@ export struct PlanReport {
         const rendered = await encodeExport(this.report, settings);
         bytes = rendered.bytes;
         fallback = rendered.fallback;
+      } else {
+        const encoded = new util.TextEncoder().encodeInto(inventoryCsv(this.report.inventory));
+        bytes = encoded.buffer.slice(encoded.byteOffset, encoded.byteOffset + encoded.byteLength);
       }
       const result = await saveExport(host, exportFilename(this.report.plan.name,
         png ? '布局图.png' : '物料清单.csv'), bytes, () => this.active);
@@ -117,6 +130,14 @@ export struct PlanReport {
         this.busy = false;
       }
     }
+  }
+
+  private updateMaterials(query: string, category: string): void {
+    this.query = query;
+    this.category = category;
+    const normalized = query.trim().toLowerCase();
+    this.visibleMaterials = this.report.inventory.rows.filter((row: MaterialRow): boolean =>
+      (category === '' || row.item.category === category) && row.item.name.toLowerCase().includes(normalized));
   }
 
   private show(tab: string): void {
@@ -141,6 +162,24 @@ export struct PlanReport {
       Text(label).fontSize(14).fontColor(Studio.muted).layoutWeight(1)
       Text(value).fontSize(14).fontWeight(FontWeight.Medium).fontColor(Studio.text)
     }.width('100%')
+  }
+
+  @Builder
+  private material(row: MaterialRow) {
+    Row({ space: 10 }) {
+      if (getObjectImagePath(row.item.imageKey) !== undefined) {
+        Image($rawfile(getObjectImagePath(row.item.imageKey) ?? ''))
+          .width(48).height(44).objectFit(ImageFit.Contain).accessibilityLevel('no')
+      }
+      Column({ space: 4 }) {
+        Text(row.item.name).fontSize(15).fontWeight(FontWeight.Medium).fontColor(Studio.text)
+        Text(row.item.category + ' · ' + row.item.widthCm + ' × ' + row.item.heightCm + ' cm')
+          .fontSize(12).fontColor(Studio.muted)
+        Text('单件 ' + square(row.unitArea) + ' · 小计 ' + square(row.totalArea))
+          .fontSize(12).fontColor(Studio.muted)
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      Text('× ' + row.quantity).fontSize(15).fontColor(Studio.primary)
+    }.id('fp-material-' + row.item.id).width('100%').padding(8).backgroundColor(Studio.surface).borderRadius(8)
   }
 
   @Builder
@@ -227,9 +266,51 @@ export struct PlanReport {
       this.overviewMetrics()
     }
     this.heading('物料与成果')
+    this.metric('物件种类 / 数量', this.report.inventory.rows.length + ' / ' + this.report.inventory.quantity)
+    this.action('查看完整物料清单', 'pd-inventory', () => this.show('inventory'))
     Row({ space: 8 }) {
       this.action('导出 PNG', 'pd-export-panel', () => this.show('export'), true)
+      this.action('导出 CSV', 'pd-csv', () => { this.exportFile(false); })
     }.width('100%')
+  }
+
+  @Builder
+  private inventory() {
+    Row({ space: 8 }) {
+      TextInput({ placeholder: '搜索物件名称', text: this.query }).id('pd-material-search')
+        .layoutWeight(1).onChange((value: string) => { this.updateMaterials(value, this.category); })
+        .backgroundColor(Studio.surface)
+      if (this.query !== '' || this.category !== '') {
+        this.action('清空筛选', 'fp-reset-materials', () => this.updateMaterials('', ''))
+      }
+    }.width('100%')
+    Scroll() {
+      Row({ space: 6 }) {
+        Button(this.category === '' ? '✓ 全部' : '全部').id('pd-all-materials').height(38)
+          .fontColor(this.category === '' ? Studio.surface : Studio.brandInk)
+          .backgroundColor(this.category === '' ? Studio.primary : Studio.tint)
+          .onClick(() => this.updateMaterials(this.query, ''))
+        ForEach(this.report.inventory.groups, (group: MaterialGroup) => {
+          Button((this.category === group.category ? '✓ ' : '') + group.category)
+            .id('pd-material-' + group.category).height(38)
+            .fontColor(this.category === group.category ? Studio.surface : Studio.brandInk)
+            .backgroundColor(this.category === group.category ? Studio.primary : Studio.tint)
+            .onClick(() => this.updateMaterials(this.query, group.category))
+        }, (group: MaterialGroup): string => group.category)
+      }
+    }.scrollable(ScrollDirection.Horizontal).width('100%').scrollBar(BarState.Off)
+    Text(this.visibleMaterials.length + ' 种 · ' +
+      this.visibleMaterials.reduce((sum: number, row: MaterialRow): number => sum + row.quantity, 0) +
+      ' / ' + this.report.inventory.quantity + ' 件')
+      .id('fp-inventory-count').fontSize(14).fontColor(Studio.muted)
+    if (this.visibleMaterials.length === 0) {
+      Text(this.report.inventory.quantity === 0 ? '此方案暂无物件。' : '没有符合搜索条件的物件。')
+        .id('fp-inventory-empty').fontColor(Studio.muted)
+    }
+    ForEach(this.visibleMaterials, (row: MaterialRow) => {
+      this.material(row)
+    }, (row: MaterialRow): string => row.item.id)
+    this.action('导出完整清单 CSV', 'pd-inventory-csv', () => { this.exportFile(false); })
   }
 
   @Builder
@@ -275,6 +356,7 @@ export struct PlanReport {
     ExportToggle({ label: '显示标题与品牌', optionOn: $title, disabled: this.busy, onUpdated: () => this.redraw() })
     ExportToggle({ label: '显示布局检查结果', optionOn: $issues, disabled: this.busy, onUpdated: () => this.redraw() })
     this.action('保存 PNG', 'pd-save-png', () => { this.exportFile(true); }, true)
+    this.action('导出完整清单 CSV', 'pd-export-csv', () => { this.exportFile(false); })
   }
 
   build() {
@@ -299,6 +381,8 @@ export struct PlanReport {
             }.scrollable(ScrollDirection.Horizontal).width('100%')
           } else if (this.tab === 'export') {
             this.exportPanel()
+          } else if (this.tab === 'inventory') {
+            this.inventory()
           } else {
             this.overview()
           }

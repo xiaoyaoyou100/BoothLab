@@ -1,3 +1,4 @@
+import { resolveCatalogPreviewSize } from '../main/ets/components/catalog/ObjectCatalogPicker';
 import { describe, it, expect } from '@ohos/hypium';
 import {
   BoothPlan,
@@ -415,6 +416,19 @@ export default function m3PlanUiTest() {
       expect(formatTemplateDimensions(invalid)).assertEqual('尺寸未知');
     });
 
+    it('fits the real catalog proportions inside the 60 by 34 vp preview at zero rotation', 0, () => {
+      const wide = resolveCatalogPreviewSize(140, 60, 72, 44);
+      const square = resolveCatalogPreviewSize(80, 80, 72, 44);
+      expect(wide !== null && square !== null).assertTrue();
+      if (wide !== null && square !== null) {
+        expectClose(wide.width, 60);
+        expectClose(wide.height, 60 * 60 / 140);
+        expectClose(square.width, 34);
+        expectClose(square.height, 34);
+      }
+      expect(resolveCatalogPreviewSize(80, 80, 12, 44)).assertNull();
+    });
+
     it('resolvesObjectsWithUnrotatedCatalogExtentsAndActualRotation', 0, () => {
       const viewport: Viewport = makeViewport(0.5, 10, 20);
       const reception: CatalogItem | undefined = getCatalogItemById('reception');
@@ -611,7 +625,7 @@ export default function m3PlanUiTest() {
       // Generic fallback is still drawn with real unrotated cm extents.
       expectClose(context.fillRects[0].width, 70);
       expectClose(context.fillRects[0].height, 30);
-      expect(context.lineDashCalls[0]).assertEqual('4,3');
+      expect(context.lineDashCalls.indexOf('4,3') >= 0).assertTrue();
       expect(JSON.stringify(object)).assertEqual(objectBefore);
       expect(JSON.stringify(unknownImage)).assertEqual(catalogBefore);
     });

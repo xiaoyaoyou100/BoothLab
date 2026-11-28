@@ -24,17 +24,13 @@ import {
   CANVAS_BACKGROUND,
   ENTRY_EDGE,
   ENTRY_FILL,
-  OPEN_EDGE,
-  SELECTION_COLOR
+  OPEN_EDGE
 } from '../CanvasVisualTheme';
 
-const COLOR_CARD: string = '#FFFFFF';
-const COLOR_SELECTED: string = '#E8F2EF';
+import { Studio } from '../StudioTheme';
+
 const COLOR_PAGE: string = CANVAS_BACKGROUND;
-const COLOR_PRIMARY: string = SELECTION_COLOR;
 const COLOR_TEXT: string = '#263B41';
-const COLOR_MUTED: string = '#6B7C80';
-const COLOR_BORDER: string = '#E5EBE7';
 const COLOR_WALL: string = BOOTH_WALL;
 const COLOR_OPEN: string = OPEN_EDGE;
 const COLOR_BOOTH_FLOOR: string = BOOTH_FLOOR;
@@ -132,7 +128,7 @@ export struct TemplateCard {
       Stack({ alignContent: Alignment.TopEnd }) {
         Canvas(this.context)
           .width('100%')
-          .height(82)
+          .height(112)
           .backgroundColor(COLOR_PAGE)
           .borderRadius(8)
           .onReady(() => {
@@ -147,11 +143,11 @@ export struct TemplateCard {
           .accessibilityText(this.previewAccessibility())
 
         if (this.selected) {
-          Text('已选择')
+          Text('✓ 已选择')
             .id('template-selected-' + this.templateId())
-            .fontSize(10)
+            .fontSize(12)
             .fontColor('#FFFFFF')
-            .backgroundColor(COLOR_PRIMARY)
+            .backgroundColor(Studio.primary)
             .borderRadius(6)
             .padding({ left: 6, right: 6, top: 2, bottom: 2 })
             .margin({ top: 4, right: 4 })
@@ -162,7 +158,7 @@ export struct TemplateCard {
 
       Text(this.displayName())
         .width('100%')
-        .fontSize(14)
+        .fontSize(16)
         .fontWeight(FontWeight.Medium)
         .fontColor(COLOR_TEXT)
         .maxLines(1)
@@ -170,19 +166,19 @@ export struct TemplateCard {
 
       Text(formatTemplateDimensions(this.template))
         .width('100%')
-        .fontSize(10)
-        .fontColor(COLOR_MUTED)
+        .fontSize(12)
+        .fontColor(Studio.muted)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
 
       Text(formatTemplateSideSummary(this.template))
         .width('100%')
-        .fontSize(10)
-        .fontColor(COLOR_MUTED)
-        .maxLines(1)
+        .fontSize(12)
+        .fontColor(Studio.muted)
+        .maxLines(2)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
 
-      Row({ space: 7 }) {
+      Row({ space: 5 }) {
         Row({ space: 3 }) {
           Row()
             .width(11)
@@ -190,7 +186,7 @@ export struct TemplateCard {
             .backgroundColor(COLOR_WALL)
           Text('墙')
             .fontSize(9)
-            .fontColor(COLOR_MUTED)
+            .fontColor(Studio.muted)
         }
         Row({ space: 3 }) {
           Row()
@@ -199,7 +195,7 @@ export struct TemplateCard {
             .backgroundColor(COLOR_OPEN)
           Text('开放')
             .fontSize(9)
-            .fontColor(COLOR_MUTED)
+            .fontColor(Studio.muted)
         }
         Row({ space: 3 }) {
           Row()
@@ -208,18 +204,18 @@ export struct TemplateCard {
             .backgroundColor(COLOR_RESERVED_EDGE)
           Text('预留')
             .fontSize(9)
-            .fontColor(COLOR_MUTED)
+            .fontColor(Studio.muted)
         }
       }
       .width('100%')
     }
     .width('100%')
     .padding(8)
-    .backgroundColor(this.selected ? COLOR_SELECTED : COLOR_CARD)
-    .borderRadius(12)
+    .backgroundColor(this.selected ? Studio.tint : Studio.surface)
+    .borderRadius(Studio.corner)
     .border({
       width: this.selected ? 2 : 1,
-      color: this.selected ? COLOR_PRIMARY : COLOR_BORDER
+      color: this.selected ? Studio.primary : Studio.line
     })
     .opacity(this.disabled ? 0.55 : 1)
     .enabled(!this.disabled)

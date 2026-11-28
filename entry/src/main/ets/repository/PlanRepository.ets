@@ -27,7 +27,7 @@ import {
   OperationResult,
   PlanStore
 } from '../model/BoothModels';
-import { PlanRepositoryPort, SaveState, SnapshotStorage } from '../model/M2Contracts';
+import { PlanManagementPort, PlanRepositoryPort, SaveState, SnapshotStorage } from '../model/M2Contracts';
 import { getTemplateById } from '../catalog/BoothTemplates';
 import { MemorySnapshotStorage } from './MemorySnapshotStorage';
 import {
@@ -78,7 +78,7 @@ interface ReviewedSnapshot {
   message: string;
 }
 
-export class PlanRepository implements PlanRepositoryPort {
+export class PlanRepository implements PlanRepositoryPort, PlanManagementPort {
   private storage: SnapshotStorage;
   private archivePort: RecoveryArchivePort | null;
   private store: PlanStore = createEmptyStore();
@@ -902,6 +902,60 @@ export class PlanRepository implements PlanRepositoryPort {
       }
       this.publish(candidate, persisted.data, startRevision);
       return okResult<BoothPlan>('展位方案已创建。', clonePlan(plan));
+    });
+  }
+
+  renamePlan(planId: string, name: string): Promise<OperationResult<BoothPlan>> {
+    return this.changePlanName(planId, name, false);
+  }
+
+  duplicatePlan(planId: string, name: string): Promise<OperationResult<BoothPlan>> {
+    return this.changePlanName(planId, name, true);
+  }
+
+  private changePlanName(planId: string, name: string, duplicate: boolean): Promise<OperationResult<BoothPlan>> {
+    const trimmed = typeof name === 'string' ? name.trim() : '';
+    if (trimmed.length < 1 || trimmed.length > MAX_PLAN_NAME_LENGTH) {
+      return Promise.resolve(errorResult<BoothPlan>('INVALID_ARGUMENT',
+        '方案名称去除首尾空白后须为 1～' + MAX_PLAN_NAME_LENGTH + ' 个字符单位。'));
+    }
+    const startRevision = this.revision;
+    return this.enqueue<BoothPlan>(async (): Promise<OperationResult<BoothPlan>> => {
+      const ready = await this.ensureReady();
+      if (ready.code !== 'OK') {
+        return errorResult<BoothPlan>(ready.code, ready.message);
+      }
+      const index = this.findPlanIndex(planId);
+      if (index < 0) {
+        return errorResult<BoothPlan>('NOT_FOUND', '未找到源方案。');
+      }
+      const previous = this.store.plans[index];
+      if (!duplicate && previous.name === trimmed) {
+        return okResult<BoothPlan>('方案名称未变更。', clonePlan(previous));
+      }
+      const now = Date.now();
+      if (!Number.isFinite(now) || now < 0) {
+        return errorResult<BoothPlan>('INVALID_ARGUMENT', '系统时间无效。');
+      }
+      const candidate = cloneStore(this.store);
+      const updated = candidate.plans[index];
+      updated.name = trimmed;
+      updated.updatedAt = Math.max(now, updated.updatedAt + 1);
+      if (duplicate) {
+        updated.id = this.generatePlanId(candidate);
+        updated.createdAt = now;
+        updated.updatedAt = now;
+        candidate.plans[index] = clonePlan(previous);
+        candidate.plans.push(updated);
+      }
+      this.saveState = 'Saving';
+      const persisted = await this.persistCandidate(candidate);
+      if (persisted.code !== 'OK' || persisted.data === undefined) {
+        this.noteFailure();
+        return errorResult<BoothPlan>(persisted.code, persisted.message);
+      }
+      this.publish(candidate, persisted.data, startRevision);
+      return okResult<BoothPlan>(duplicate ? '已复制方案。' : '已重命名方案。', clonePlan(updated));
     });
   }
 

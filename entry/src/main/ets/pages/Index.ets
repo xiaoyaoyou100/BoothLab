@@ -27,6 +27,8 @@ import { PlanLibrary } from '../components/plan/PlanLibrary';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { analyzePlan, PlanAnalysis } from '../application/PlanAnalysis';
 import { PlanReport } from '../components/productivity/PlanReport';
+import { PlanManagement } from '../components/productivity/PlanManagement';
+import { PlanComparison } from '../components/productivity/PlanComparison';
 import { EditorWorkspace } from '../components/editor/EditorWorkspace';
 import { EditorBackHandler } from '../components/editor/EditorBackHandler';
 import { EDITOR_WINDOW_SESSION, EditorWindowSession } from '../application/EditorWindowSession';
@@ -46,13 +48,19 @@ struct Index {
   @State pdMode: string = '';
   @State pdTab: string = '';
   @State pdBusy: boolean = false;
+  @State pdMessage: string = '';
+  @State pdSavedCopy: boolean = false;
+  private pdSource: BoothPlan | null = null;
+  private pdCandidates: BoothPlan[] = [];
   private pdReport: PlanAnalysis | null = null;
+  private pdOther: PlanAnalysis | null = null;
   private pdInitialTab: string = '';
   @State bootstrapError: string = '';
 
   @State plans: BoothPlan[] = [];
   @State libraryBusy: boolean = false;
   @State libraryMessage: string = '';
+  @State createExpanded: boolean = false;
 
   @State editorPlan: BoothPlan | null = null;
   @State editorSaveState: SaveState = 'Dirty';
@@ -151,12 +159,17 @@ struct Index {
     if (snapshot === null || snapshot === undefined) {
       return;
     }
+    this.pdMessage = '';
     try {
       if (mode === 'report' || mode === 'export') {
         this.pdReport = analyzePlan(snapshot, editor && this.editorSaveState !== 'Saved');
         this.pdTab = mode;
         this.pdInitialTab = mode;
         this.pdMode = 'results';
+      } else {
+        this.pdSource = snapshot;
+        this.pdCandidates = this.plans.filter((plan: BoothPlan): boolean => plan.id !== snapshot.id);
+        this.pdMode = mode;
       }
     } catch (error) {
       if (editor) {
@@ -179,8 +192,63 @@ struct Index {
       this.pdTab = this.pdInitialTab;
       return;
     }
+    if (this.pdMode === 'comparison') {
+      this.pdMode = 'compare';
+      return;
+    }
     this.pdMode = '';
+    this.pdSource = null;
+    this.pdCandidates = [];
     this.pdReport = null;
+    this.pdOther = null;
+  }
+
+  private async saveManagement(name: string, openCopy: boolean): Promise<void> {
+    const repository = this.repository;
+    const source = this.pdSource;
+    const duplicate = this.pdMode === 'duplicate';
+    if (repository === null || source === null || this.pdBusy) {
+      return;
+    }
+    this.pdBusy = true;
+    this.pdMessage = '';
+    try {
+      const result = await (duplicate ? repository.duplicatePlan(source.id, name) : repository.renamePlan(source.id, name));
+      if (result.code !== 'OK' || result.data === undefined) {
+        this.pdMessage = result.message;
+        return;
+      }
+      this.plans = repository.listPlans();
+      this.libraryMessage = result.message;
+      if (duplicate) {
+        // Keep the completed confirmation above the library for the double-click gesture window.
+        this.pdSavedCopy = true;
+        await new Promise<void>((resolve) => { setTimeout(resolve, 380); });
+        this.pdSavedCopy = false;
+      }
+      this.pdBusy = false;
+      this.closeProductivity();
+      if (duplicate && openCopy) {
+        await this.handleOpen(result.data.id);
+      }
+    } finally {
+      this.pdBusy = false;
+    }
+  }
+
+  private compareWith(id: string): void {
+    const source = this.pdSource;
+    const target = this.pdCandidates.find((plan: BoothPlan): boolean => plan.id === id);
+    if (source === null || target === undefined || source.id === target.id) {
+      return;
+    }
+    try {
+      this.pdReport = analyzePlan(source);
+      this.pdOther = analyzePlan(target);
+      this.pdMode = 'comparison';
+    } catch (error) {
+      this.pdMessage = (error as BusinessError).message;
+    }
   }
 
   onBackPress(): boolean {
@@ -191,6 +259,13 @@ struct Index {
     if (this.phase === 'editor') {
       if (!this.editorBack.handle() && !this.orientationPending && !this.landscape) {
         this.leaveEditor();
+      }
+      return true;
+    }
+    if (this.phase === 'library' && this.createExpanded) {
+      if (!this.libraryBusy) {
+        this.createExpanded = false;
+        this.libraryMessage = '';
       }
       return true;
     }
@@ -240,11 +315,14 @@ struct Index {
       } else {
         PlanLibrary({
           plans: this.plans,
+          createExpanded: $createExpanded,
+          onCreateFormChange: () => { this.libraryMessage = ''; },
           busy: this.libraryBusy,
           message: this.libraryMessage,
           onCreate: (name: string, templateId: string): void => {
             this.handleCreate(name, templateId);
           },
+          onProductivity: (mode: string, planId: string): void => { this.openResults(mode, planId); },
           onOpen: (planId: string): void => {
             this.handleOpen(planId);
           },
@@ -261,6 +339,15 @@ struct Index {
     if (this.pdMode === 'results' && this.pdReport !== null) {
       PlanReport({ report: this.pdReport as PlanAnalysis, tab: $pdTab, busy: $pdBusy,
         onBack: () => this.closeProductivity() })
+    } else if (this.pdMode === 'comparison' && this.pdReport !== null && this.pdOther !== null) {
+      PlanComparison({ left: this.pdReport as PlanAnalysis, right: this.pdOther as PlanAnalysis,
+        onBack: () => this.closeProductivity() })
+    } else if (this.pdMode !== '' && this.pdSource !== null) {
+      PlanManagement({ source: this.pdSource as BoothPlan, candidates: this.pdCandidates,
+        mode: this.pdMode, busy: this.pdBusy, message: this.pdMessage, savedCopy: this.pdSavedCopy,
+        onBack: () => this.closeProductivity(),
+        onSubmit: (name: string, openCopy: boolean) => { this.saveManagement(name, openCopy); },
+        onCompare: (id: string) => this.compareWith(id) })
     }
     }.width('100%').height('100%')
   }
@@ -781,6 +868,7 @@ struct Index {
       this.refreshPlans();
       return;
     }
+    this.createExpanded = false;
     this.editorPlan = plan;
     this.editorSaveState = this.coordinator.getState();
     this.editorSaveBusy = false;

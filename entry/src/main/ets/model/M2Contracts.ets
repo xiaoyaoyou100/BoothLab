@@ -9,6 +9,11 @@ export interface SnapshotStorage {
   write(primary: string, backup: string | null): Promise<OperationResult<boolean>>;
 }
 
+export interface PlanManagementPort {
+  renamePlan(planId: string, name: string): Promise<OperationResult<BoothPlan>>;
+  duplicatePlan(planId: string, name: string): Promise<OperationResult<BoothPlan>>;
+}
+
 export interface PlanRepositoryPort {
   createPlan(name: string, templateId: string): Promise<OperationResult<BoothPlan>>;
   listPlans(): BoothPlan[];
