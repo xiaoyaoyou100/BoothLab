@@ -1,5 +1,5 @@
 /**
- * BoothLab M3-B01 procedural object visuals.
+ * Shared ImageGen object rendering and procedural fallback.
  *
  * This module is the single authoritative description of the top-view
  * appearance of catalog objects. It is deliberately independent of geometry,
@@ -12,12 +12,12 @@
  * never converts cm. Canvas state is always saved and restored internally so
  * callers keep their own transform and style.
  *
- * There is no asynchronous bitmap dependency. Every stable image key has a
- * distinct procedural top-view detail; unknown keys fall back to a neutral
- * geometric placeholder.
+ * Packaged images are drawn when ready. Every stable key has a procedural
+ * fallback, and unknown keys use a neutral geometric placeholder.
  */
 
 import { Rotation } from '../../model/BoothModels';
+import { ObjectImageAsset, ObjectImageCache, objectImageAssets } from './ObjectImageAssets';
 
 /** Stable visual description consumed by the editor, picker and thumbnails. */
 export interface ObjectVisualStyle {
@@ -31,15 +31,15 @@ export interface ObjectVisualStyle {
 const GENERIC_KEY: string = 'generic';
 
 /** Palette-derived tints shared by all views. */
-const FILL_GREEN: string = '#E8F2EF';
-const FILL_CREAM: string = '#FFF0DF';
-const FILL_PAGE: string = '#F7F8F4';
+const FILL_GREEN: string = '#DEE5E0';
+const FILL_CREAM: string = '#E5CFAD';
+const FILL_PAGE: string = '#EFEBE1';
 const FILL_WHITE: string = '#FFFFFF';
-const FILL_DARK: string = '#263B41';
-const STROKE_PRIMARY: string = '#247C72';
-const STROKE_DARK: string = '#263B41';
-const DETAIL_ACCENT: string = '#FFB56B';
-const DETAIL_PRIMARY: string = '#247C72';
+const FILL_DARK: string = '#354B53';
+const STROKE_PRIMARY: string = '#53666C';
+const STROKE_DARK: string = '#35484E';
+const DETAIL_ACCENT: string = '#B3936D';
+const DETAIL_PRIMARY: string = '#719A79';
 
 /**
  * Returns a fresh style object for an image key. The returned object is never
@@ -51,7 +51,7 @@ export function getObjectVisualStyle(imageKey: string): ObjectVisualStyle {
   if (key === 'reception') {
     return {
       imageKey: 'reception',
-      fillColor: FILL_GREEN,
+      fillColor: FILL_CREAM,
       strokeColor: STROKE_PRIMARY,
       detailColor: DETAIL_ACCENT,
       shape: 'reception'
@@ -87,9 +87,9 @@ export function getObjectVisualStyle(imageKey: string): ObjectVisualStyle {
   if (key === 'chair') {
     return {
       imageKey: 'chair',
-      fillColor: FILL_CREAM,
+      fillColor: '#E8DFCF',
       strokeColor: STROKE_DARK,
-      detailColor: DETAIL_PRIMARY,
+      detailColor: '#B3936D',
       shape: 'chair'
     };
   }
@@ -107,7 +107,7 @@ export function getObjectVisualStyle(imageKey: string): ObjectVisualStyle {
       imageKey: 'sign',
       fillColor: FILL_WHITE,
       strokeColor: STROKE_PRIMARY,
-      detailColor: DETAIL_ACCENT,
+      detailColor: FILL_DARK,
       shape: 'sign'
     };
   }
@@ -147,6 +147,19 @@ export function getObjectVisualStyle(imageKey: string): ObjectVisualStyle {
   };
 }
 
+const LOD_LOW: number = 0;
+const LOD_MIDDLE: number = 1;
+const LOD_HIGH: number = 2;
+
+function resolveLod(width: number, height: number): number {
+  const shortSide: number = Math.min(width, height);
+  return shortSide < 18 ? LOD_LOW : (shortSide <= 40 ? LOD_MIDDLE : LOD_HIGH);
+}
+
+function outlineWidth(shortSide: number): number {
+  return Math.min(shortSide * 0.2, shortSide > 40 ? 1.15 : 0.85);
+}
+
 function isFiniteNumber(value: number): boolean {
   return typeof value === 'number' && Number.isFinite(value);
 }
@@ -164,7 +177,7 @@ function normaliseRotation(rotation: Rotation): number {
   return 0;
 }
 
-function drawLine(context: CanvasRenderingContext2D,
+function drawLine(context: CanvasRenderer,
   x1: number, y1: number, x2: number, y2: number): void {
   context.beginPath();
   context.moveTo(x1, y1);
@@ -172,7 +185,7 @@ function drawLine(context: CanvasRenderingContext2D,
   context.stroke();
 }
 
-function fillCircle(context: CanvasRenderingContext2D,
+function fillCircle(context: CanvasRenderer,
   centerX: number, centerY: number, radius: number, color: string): void {
   if (!(radius > 0) || !isFiniteNumber(radius)) {
     return;
@@ -183,7 +196,7 @@ function fillCircle(context: CanvasRenderingContext2D,
   context.fill();
 }
 
-function strokeCircle(context: CanvasRenderingContext2D,
+function strokeCircle(context: CanvasRenderer,
   centerX: number, centerY: number, radius: number): void {
   if (!(radius > 0) || !isFiniteNumber(radius)) {
     return;
@@ -193,7 +206,7 @@ function strokeCircle(context: CanvasRenderingContext2D,
   context.stroke();
 }
 
-function fillRect(context: CanvasRenderingContext2D,
+function fillRect(context: CanvasRenderer,
   x: number, y: number, width: number, height: number, color: string): void {
   if (!(width > 0) || !(height > 0) || !isFiniteNumber(width) || !isFiniteNumber(height)) {
     return;
@@ -202,22 +215,22 @@ function fillRect(context: CanvasRenderingContext2D,
   context.fillRect(x, y, width, height);
 }
 
-function drawBase(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
+function drawBase(context: CanvasRenderer, style: ObjectVisualStyle,
   x: number, y: number, width: number, height: number): void {
-  const lineWidth: number = Math.max(1, Math.min(3, Math.min(width, height) * 0.035));
+  const lineWidth: number = outlineWidth(Math.min(width, height));
+  const inset: number = lineWidth * 0.5;
   context.fillStyle = style.fillColor;
   context.fillRect(x, y, width, height);
   context.strokeStyle = style.strokeColor;
   context.lineWidth = lineWidth;
-  context.strokeRect(x, y, width, height);
+  context.strokeRect(x + inset, y + inset, width - lineWidth, height - lineWidth);
 }
 
-function drawReception(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
-  x: number, y: number, width: number, height: number): void {
+function drawReception(context: CanvasRenderer, style: ObjectVisualStyle,
+  x: number, y: number, width: number, height: number, lod: number): void {
   const extent: number = Math.min(width, height);
   // 线宽受短边约束；细节全部落在外轮廓内侧，极小投影也不溢出。
-  const lineWidth: number = Math.min(extent * 0.2,
-    Math.max(0.5, Math.min(3, extent * 0.035)));
+  const lineWidth: number = outlineWidth(extent);
   const inset: number = lineWidth * 0.5;
   const edge: number = lineWidth;
   const left: number = x + edge;
@@ -227,7 +240,7 @@ function drawReception(context: CanvasRenderingContext2D, style: ObjectVisualSty
   const innerHeight: number = height - edge * 2;
 
   // reception 自绘内缩底框；dispatch 提前返回，不再调用 drawBase。
-  // 正交俯视：只表达接待台台面，不画柜门、桌腿、文字或透视。
+  // 服务区与工作设备只用台面内的正交投影表达。
   context.fillStyle = style.fillColor;
   context.fillRect(x, y, width, height);
   context.strokeStyle = style.strokeColor;
@@ -241,7 +254,7 @@ function drawReception(context: CanvasRenderingContext2D, style: ObjectVisualSty
     style.detailColor);
 
   // 低 LOD：仅内缩轮廓 + +y 服务边，保留前后关系。
-  if (extent < 18) {
+  if (lod === LOD_LOW) {
     return;
   }
 
@@ -251,7 +264,7 @@ function drawReception(context: CanvasRenderingContext2D, style: ObjectVisualSty
   const uRight: number = left + innerWidth - armWidth;
   const uFront: number = bottom - frontDepth;
   context.strokeStyle = style.strokeColor;
-  context.lineWidth = lineWidth;
+  context.lineWidth = Math.min(0.75, lineWidth);
   context.beginPath();
   context.moveTo(uLeft, top);
   context.lineTo(uLeft, uFront);
@@ -260,24 +273,27 @@ function drawReception(context: CanvasRenderingContext2D, style: ObjectVisualSty
   context.stroke();
 
   // 18..40 到此为止；>40 才增加少量台面工作细节。
-  if (extent <= 40) {
+  if (lod < LOD_HIGH) {
     return;
   }
 
-  // 高 LOD：两侧台面内缘细线，强调工作台面；仍无柜门/桌腿/文字。
+  // 高 LOD：内缘细线与工作设备标记。
   const rimInset: number = Math.min(lineWidth, armWidth * 0.35);
   context.strokeStyle = style.detailColor;
-  context.lineWidth = lineWidth;
+  context.lineWidth = Math.min(0.75, lineWidth);
   drawLine(context, uLeft - rimInset, top, uLeft - rimInset, uFront);
   drawLine(context, uRight + rimInset, top, uRight + rimInset, uFront);
+  const stationWidth: number = innerWidth * 0.17;
+  fillRect(context, left + (innerWidth - stationWidth) / 2,
+    uFront + frontDepth * 0.18, stationWidth, frontDepth * 0.48, '#53666C');
+
 }
 
-function drawDisplayTable(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
-  x: number, y: number, width: number, height: number): void {
+function drawDisplayTable(context: CanvasRenderer, style: ObjectVisualStyle,
+  x: number, y: number, width: number, height: number, lod: number): void {
   const extent: number = Math.min(width, height);
   // 与 chair/storage/sign 一致：线宽受短边约束，极小投影也不溢出 footprint。
-  const lineWidth: number = Math.min(extent * 0.5,
-    Math.max(0.5, Math.min(3, extent * 0.035)));
+  const lineWidth: number = outlineWidth(extent);
   const inset: number = lineWidth * 0.5;
   const innerX: number = x + inset;
   const innerY: number = y + inset;
@@ -293,7 +309,7 @@ function drawDisplayTable(context: CanvasRenderingContext2D, style: ObjectVisual
   context.strokeRect(innerX, innerY, innerWidth, innerHeight);
 
   // 低 LOD：仅 footprint 内的台面与外框。
-  if (extent < 18) {
+  if (lod === LOD_LOW) {
     return;
   }
 
@@ -306,55 +322,24 @@ function drawDisplayTable(context: CanvasRenderingContext2D, style: ObjectVisual
   const topWidth: number = innerWidth - rim * 2;
   const topHeight: number = innerHeight - rim * 2;
   context.strokeStyle = style.strokeColor;
-  context.lineWidth = lineWidth;
+  context.lineWidth = Math.min(0.75, lineWidth);
   context.strokeRect(topX, topY, topWidth, topHeight);
 
-  // 中 LOD：沿长边两刀分三段；分隔线线宽减半并改用低对比浅灰绿，
-  // 让台面轮廓与 rim 保持主导，不与中央标签争夺视觉权重。
-  const alongWidth: boolean = width >= height;
-  const dividerWidth: number = Math.max(0.5, lineWidth * 0.5);
-  context.strokeStyle = '#BDCFC5';
-  context.lineWidth = dividerWidth;
-  if (alongWidth) {
-    drawLine(context, topX + topWidth / 3, topY,
-      topX + topWidth / 3, topY + topHeight);
-    drawLine(context, topX + topWidth * 2 / 3, topY,
-      topX + topWidth * 2 / 3, topY + topHeight);
-  } else {
-    drawLine(context, topX, topY + topHeight / 3,
-      topX + topWidth, topY + topHeight / 3);
-    drawLine(context, topX, topY + topHeight * 2 / 3,
-      topX + topWidth, topY + topHeight * 2 / 3);
+  fillRect(context, topX + topWidth * 0.12, topY + topHeight * 0.23,
+    topWidth * 0.24, topHeight * 0.34, '#F4ECE0');
+  fillRect(context, topX + topWidth * 0.48, topY + topHeight * 0.30,
+    topWidth * 0.18, topHeight * 0.32, '#A2B0AE');
+  if (lod === LOD_HIGH) {
+    fillRect(context, topX + topWidth * 0.75, topY + topHeight * 0.34,
+      topWidth * 0.10, topHeight * 0.23, '#719A79');
+    fillRect(context, innerX + rim * 2, innerY + innerHeight - rim * 0.75,
+      innerWidth - rim * 4, Math.min(0.7, rim * 0.30), '#B3936D');
   }
 
-  // 18..40 到此为止；>40 才增加少量低对比展品定位点。
-  if (extent <= 40) {
-    return;
-  }
-
-  // 高 LOD：每段仍保留一个定位点，区别于 plinth 的中央单展品；
-  // 圆点显著缩小、改用低对比灰绿，并向 -y 偏移以避开中央标签。
-  const bayWidth: number = alongWidth ? topWidth / 3 : topWidth;
-  const bayHeight: number = alongWidth ? topHeight : topHeight / 3;
-  const itemRadius: number = Math.min(bayWidth, bayHeight) * 0.06;
-  if (!(itemRadius > 0)) {
-    return;
-  }
-  const itemOffset: number = 0.30;
-  for (let i: number = 0; i < 3; i++) {
-    const itemX: number = alongWidth
-      ? topX + bayWidth * (i + 0.5)
-      : topX + topWidth * 0.5;
-    const itemY: number = alongWidth
-      ? topY + topHeight * itemOffset
-      : topY + bayHeight * (i + itemOffset);
-    fillCircle(context, itemX, itemY, itemRadius, '#A7BBB2');
-  }
 }
 
-function drawShelf(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
-  x: number, y: number, width: number, height: number): void {
-  const shortSide: number = Math.min(width, height);
+function drawShelf(context: CanvasRenderer, style: ObjectVisualStyle,
+  x: number, y: number, width: number, height: number, lod: number): void {
   const left: number = x + width * 0.045;
   const back: number = y + height * 0.075;
   const railWidth: number = width * 0.065;
@@ -364,42 +349,42 @@ function drawShelf(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
   const ledgeWidth: number = right - ledgeX;
 
   fillRect(context, left, back, width * 0.91, height * 0.12, style.strokeColor);
-  fillRect(context, left, ledgeY, railWidth, height * 0.72, '#4E8074');
-  fillRect(context, right, ledgeY, railWidth, height * 0.72, '#4E8074');
-  fillRect(context, ledgeX, ledgeY, ledgeWidth, height * 0.47, '#D9E7DF');
+  fillRect(context, left, ledgeY, railWidth, height * 0.72, '#53666C');
+  fillRect(context, right, ledgeY, railWidth, height * 0.72, '#53666C');
+  fillRect(context, ledgeX, ledgeY, ledgeWidth, height * 0.47, '#E5CFAD');
 
   // Two flat samples sit on the ledge behind the open visitor edge (+y).
   const leftSample: number = x + width * 0.19;
   const rightSample: number = x + width * 0.59;
   const leftSampleWidth: number = width * 0.24;
   const rightSampleWidth: number = width * 0.20;
-  fillRect(context, leftSample, y + height * 0.315, leftSampleWidth, height * 0.245, '#8CB3A6');
-  fillRect(context, rightSample, y + height * 0.25, rightSampleWidth, height * 0.28, '#DBB184');
+  fillRect(context, leftSample, y + height * 0.315, leftSampleWidth, height * 0.245, '#A2B0AE');
+  fillRect(context, rightSample, y + height * 0.25, rightSampleWidth, height * 0.28, '#F4ECE0');
 
-  if (shortSide >= 18) {
+  if (lod >= LOD_MIDDLE) {
     // Short retaining lips belong to the two individual sample holders.
-    fillRect(context, leftSample, y + height * 0.56, leftSampleWidth, height * 0.06, '#86A99D');
-    fillRect(context, rightSample, y + height * 0.53, rightSampleWidth, height * 0.06, '#86A99D');
+    fillRect(context, leftSample, y + height * 0.56, leftSampleWidth, height * 0.06, '#B3936D');
+    fillRect(context, rightSample, y + height * 0.53, rightSampleWidth, height * 0.06, '#B3936D');
   }
-  if (shortSide > 40) {
+  if (lod === LOD_HIGH) {
     const jointOffset: number = railWidth * 0.24;
     const jointWidth: number = railWidth * 0.52;
     const jointY: number = y + height * 0.79;
-    fillRect(context, left + jointOffset, jointY, jointWidth, height * 0.065, '#9BBAAE');
-    fillRect(context, right + jointOffset, jointY, jointWidth, height * 0.065, '#9BBAAE');
+    fillRect(context, left + jointOffset, jointY, jointWidth, height * 0.065, '#A2B0AE');
+    fillRect(context, right + jointOffset, jointY, jointWidth, height * 0.065, '#A2B0AE');
   }
 }
 
-function drawInteractiveScreen(context: CanvasRenderingContext2D,
-  x: number, y: number, width: number, height: number): void {
+function drawInteractiveScreen(context: CanvasRenderer,
+  x: number, y: number, width: number, height: number, lod: number): void {
   const shortSide: number = Math.min(width, height);
   const baseLeft: number = x + width * 0.20;
   const baseRight: number = x + width * 0.80;
-  const baseBack: number = y + height * 0.06;
+  const baseBack: number = y + height * 0.25;
   const baseFront: number = y + height * 0.82;
   const corner: number = shortSide * 0.12;
 
-  context.fillStyle = '#B3CBCB';
+  context.fillStyle = '#A2B0AE';
   context.beginPath();
   context.moveTo(baseLeft + corner, baseBack);
   context.lineTo(baseRight - corner, baseBack);
@@ -412,25 +397,24 @@ function drawInteractiveScreen(context: CanvasRenderingContext2D,
   context.closePath();
   context.fill();
 
-  // A rear housing supports a glass deck that projects toward the visitor (+y).
-  fillRect(context, x + width * 0.055, y + height * 0.26, width * 0.89, height * 0.33, '#648487');
-  fillRect(context, x + width * 0.16, y + height * 0.32, width * 0.68, height * 0.60, '#6F9691');
-  // The light glass crosses the object centre, where the editor draws its label.
-  fillRect(context, x + width * 0.20, y + height * 0.37, width * 0.60, height * 0.49, '#D9EDEA');
+  // Rear screen housing and a glass edge point toward the visitor (+y).
+  fillRect(context, x + width * 0.055, y + height * 0.12, width * 0.89, height * 0.22, '#354B53');
+  fillRect(context, x + width * 0.16, y + height * 0.32, width * 0.68, height * 0.60, '#60777D');
+  // The light glass remains a narrow top-view strip.
+  fillRect(context, x + width * 0.20, y + height * 0.37, width * 0.60, height * 0.31, '#B5C9C8');
 
-  if (shortSide >= 18) {
-    fillRect(context, x + width * 0.20, y + height * 0.79, width * 0.60, height * 0.07, '#A8CFC6');
+  if (lod >= LOD_MIDDLE) {
+    fillRect(context, x + width * 0.20, y + height * 0.59, width * 0.60, height * 0.07, '#C8D6D3');
   }
-  if (shortSide > 40) {
-    fillRect(context, x + width * 0.38, y + height * 0.145, width * 0.24, height * 0.065, '#8AA9AA');
+  if (lod === LOD_HIGH) {
+    fillRect(context, x + width * 0.38, y + height * 0.195, width * 0.24, height * 0.065, '#BCCBCD');
   }
 }
 
-function drawChair(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
-  x: number, y: number, width: number, height: number): void {
+function drawChair(context: CanvasRenderer, style: ObjectVisualStyle,
+  x: number, y: number, width: number, height: number, lod: number): void {
   const extent: number = Math.min(width, height);
-  const lineWidth: number = Math.min(extent * 0.5,
-    Math.max(0.5, Math.min(3, extent * 0.035)));
+  const lineWidth: number = outlineWidth(extent);
   const inset: number = lineWidth * 0.5;
 
   // Chair owns its base: fill the full footprint, then stroke half a line
@@ -447,7 +431,7 @@ function drawChair(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
   const seatX: number = x + (width - seatSize) * 0.5;
   const seatY: number = y + (height - seatSize) * 0.5 + extent * 0.08;
 
-  if (extent < 18) {
+  if (lod === LOD_LOW) {
     // Low LOD: square seat + backrest bar only.
     fillRect(context, seatX, seatY, seatSize, seatSize, style.detailColor);
     fillRect(context, seatX, y + inset + extent * 0.04,
@@ -459,16 +443,17 @@ function drawChair(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
   const centerY: number = seatY + seatSize * 0.5;
   const backRadius: number = seatSize * 0.72;
 
-  // Medium/High: square seat outline + backrest arc.
+  // Seat cushion and curved back stay separate in the top view.
+  fillRect(context, seatX, seatY, seatSize, seatSize, '#F5EDDF');
   context.strokeStyle = style.detailColor;
-  context.lineWidth = lineWidth;
+  context.lineWidth = Math.min(extent * 0.2, 0.8);
   context.strokeRect(seatX, seatY, seatSize, seatSize);
   context.beginPath();
   context.arc(centerX, centerY, backRadius,
     Math.PI * 1.12, Math.PI * 1.88);
   context.stroke();
 
-  if (extent > 40) {
+  if (lod === LOD_HIGH) {
     // High LOD: two simple armrests joined to the arc ends.
     const armOffsetX: number = backRadius * Math.cos(Math.PI * 0.12);
     const armTopY: number = centerY - backRadius * Math.sin(Math.PI * 0.12);
@@ -480,50 +465,50 @@ function drawChair(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
   }
 }
 
-function drawStorage(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
-  x: number, y: number, width: number, height: number): void {
+function drawStorage(context: CanvasRenderer, style: ObjectVisualStyle,
+  x: number, y: number, width: number, height: number, lod: number): void {
   const extent: number = Math.min(width, height);
-  const outlineWidth: number = Math.min(extent * 0.12,
-    Math.max(0.5, Math.min(3, extent * 0.035)));
-  const inset: number = outlineWidth * 0.5;
+  const widthVp: number = outlineWidth(extent);
+  const inset: number = widthVp * 0.5;
 
   // Continuous cabinet top. Keep the perimeter stroke inside the footprint.
   fillRect(context, x, y, width, height, style.fillColor);
   context.strokeStyle = style.strokeColor;
-  context.lineWidth = outlineWidth;
-  context.strokeRect(x + inset, y + inset, width - outlineWidth, height - outlineWidth);
+  context.lineWidth = widthVp;
+  context.strokeRect(x + inset, y + inset, width - widthVp, height - widthVp);
 
-  // A single closed lid leaves more room at its hinged edge. The filled
-  // silhouette and attached hinges remain visible in the thumbnail.
+  // A single closed lid leaves more room at its rear edge. The filled
+  // silhouette and front pulls remain visible in the thumbnail.
   const lidX: number = x + width * 0.12;
   const lidY: number = y + height * 0.28;
   const lidWidth: number = width * 0.76;
   const lidHeight: number = height * 0.56;
-  fillRect(context, lidX, lidY, lidWidth, lidHeight, '#C9D8D2');
+  fillRect(context, lidX, lidY, lidWidth, lidHeight, '#C9D3CE');
 
-  if (extent >= 18) {
+  if (lod >= LOD_MIDDLE) {
     // A fine seam separates the lid from the top at canvas and catalog scale.
     context.strokeStyle = '#9DB4AA';
-    context.lineWidth = outlineWidth * 0.58;
+    context.lineWidth = widthVp * 0.58;
     context.strokeRect(lidX, lidY, lidWidth, lidHeight);
+    drawLine(context, x + width * 0.5, lidY, x + width * 0.5, lidY + lidHeight);
   }
 
-  const hingeWidth: number = lidWidth * 0.14;
-  const hingeHeight: number = height * 0.10;
-  const hingeY: number = lidY - hingeHeight * 0.5;
-  fillRect(context, lidX + lidWidth * 0.20, hingeY, hingeWidth, hingeHeight, '#79968B');
-  fillRect(context, lidX + lidWidth * 0.66, hingeY, hingeWidth, hingeHeight, '#79968B');
+  const handleWidth: number = lidWidth * 0.14;
+  const handleHeight: number = height * 0.10;
+  const handleY: number = lidY + lidHeight - handleHeight * 0.38;
+  fillRect(context, lidX + lidWidth * 0.20, handleY, handleWidth, handleHeight, '#81948D');
+  fillRect(context, lidX + lidWidth * 0.66, handleY, handleWidth, handleHeight, '#81948D');
 
-  if (extent > 40) {
+  if (lod === LOD_HIGH) {
     // Muted highlight just inside the free edge of the lid.
-    const highlightHeight: number = Math.min(1.1, outlineWidth * 0.38);
+    const highlightHeight: number = Math.min(1.1, widthVp * 0.38);
     fillRect(context, lidX + lidWidth * 0.20, lidY + lidHeight * 0.88,
       lidWidth * 0.60, highlightHeight, '#E4EEE8');
   }
 }
 
-function drawSign(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
-  x: number, y: number, width: number, height: number): void {
+function drawSign(context: CanvasRenderer, style: ObjectVisualStyle,
+  x: number, y: number, width: number, height: number, lod: number): void {
   const extent: number = Math.min(width, height);
 
   // All proportions stay positive for extent 0.1 and keep every part,
@@ -543,9 +528,6 @@ function drawSign(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
   const baseY: number = y + height * 0.72;
   const postHeight: number = baseY - postTop;
 
-  // Neutral footprint fill only; deliberately no enclosing outline.
-  fillRect(context, x, y, width, height, style.fillColor);
-
   // Back (-y): wide, thin board top projection.
   fillRect(context, boardX, boardY, boardWidth, boardThickness,
     style.detailColor);
@@ -557,7 +539,7 @@ function drawSign(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
   fillRect(context, baseX, baseY, baseWidth, baseHeight, '#DDE5E0');
 
   // Low LOD: board/post/base silhouette is sufficient.
-  if (extent < 18) {
+  if (lod === LOD_LOW) {
     return;
   }
 
@@ -567,7 +549,7 @@ function drawSign(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
     Math.max(0.5, boardThickness * 0.16));
   fillRect(context, boardX + boardWidth * 0.08,
     boardY + boardThickness * 0.58,
-    boardWidth * 0.84, boardFaceHeight, '#F8D7AF');
+    boardWidth * 0.84, boardFaceHeight, '#A2B0AE');
 
   const baseSeamHeight: number = Math.min(baseHeight * 0.22,
     Math.max(0.5, baseHeight * 0.12));
@@ -575,11 +557,25 @@ function drawSign(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
     baseY + baseHeight * 0.70,
     baseWidth * 0.80, baseSeamHeight, '#A9BCB6');
 
-  if (extent <= 40) {
+  if (lod < LOD_HIGH) {
     return;
   }
 
-  // High LOD (>40): only two subtle connection details, no dots or frames.
+  if (baseWidth >= 13 && baseHeight >= 7) {
+    const cx: number = baseX + baseWidth * 0.5;
+    const cy: number = baseY + baseHeight * 0.46;
+    context.lineWidth = 0.65;
+    context.strokeStyle = style.strokeColor;
+    context.beginPath();
+    context.moveTo(cx - 2.5, cy);
+    context.lineTo(cx + 2.5, cy);
+    context.lineTo(cx + 0.9, cy - 1.3);
+    context.moveTo(cx + 2.5, cy);
+    context.lineTo(cx + 0.9, cy + 1.3);
+    context.stroke();
+  }
+
+  // High LOD connection details stay within the board and post footprint.
   const collarHeight: number = Math.min(boardThickness * 0.18,
     Math.max(0.5, boardThickness * 0.12));
   const collarWidth: number = postWidth * 1.80;
@@ -592,7 +588,7 @@ function drawSign(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
     postHighlightWidth, postHeight * 0.80, FILL_PAGE);
 }
 
-function fillPlantLeaf(context: CanvasRenderingContext2D,
+function fillPlantLeaf(context: CanvasRenderer,
   originX: number, originY: number, angle: number,
   length: number, halfWidth: number, color: string): void {
   if (!(length > 0) || !(halfWidth > 0)) {
@@ -615,17 +611,16 @@ function fillPlantLeaf(context: CanvasRenderingContext2D,
   context.fill();
 }
 
-function drawPlant(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
-  x: number, y: number, width: number, height: number): void {
+function drawPlant(context: CanvasRenderer,
+  x: number, y: number, width: number, height: number, lod: number): void {
   const extent: number = Math.min(width, height);
   const centerX: number = x + width * 0.5;
   const centerY: number = y + height * 0.5;
   const potY: number = centerY + extent * 0.04;
 
-  fillRect(context, x, y, width, height, style.fillColor);
   fillCircle(context, centerX, potY, extent * 0.31, '#D6B99B');
   fillCircle(context, centerX, potY, extent * 0.245, '#AA8E71');
-  if (extent >= 18) {
+  if (lod >= LOD_MIDDLE) {
     context.strokeStyle = '#8E785F';
     context.lineWidth = Math.min(extent * 0.02, 1.4);
     strokeCircle(context, centerX, potY, extent * 0.31);
@@ -635,13 +630,13 @@ function drawPlant(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
   fillPlantLeaf(context, centerX - extent * 0.065, centerY + extent * 0.035,
     -2.50, extent * 0.35, extent * 0.145, '#55835E');
   fillPlantLeaf(context, centerX + extent * 0.045, centerY + extent * 0.015,
-    -1.22, extent * 0.415, extent * 0.165, '#316A51');
+    -1.22, extent * 0.415, extent * 0.165, '#48735A');
   fillPlantLeaf(context, centerX - extent * 0.015, centerY + extent * 0.09,
-    0.44, extent * 0.45, extent * 0.20, '#67986D');
+    0.44, extent * 0.45, extent * 0.20, '#719A79');
 
-  if (extent > 40) {
+  if (lod === LOD_HIGH) {
     context.strokeStyle = '#86AD83';
-    context.lineWidth = Math.min(extent * 0.012, 1.25);
+    context.lineWidth = Math.min(extent * 0.012, 0.75);
     drawLine(context, centerX + extent * 0.073, centerY - extent * 0.06,
       centerX + extent * 0.15, centerY - extent * 0.27);
     context.strokeStyle = '#99B895';
@@ -650,18 +645,17 @@ function drawPlant(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
   }
 }
 
-function drawPlinth(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
-  x: number, y: number, width: number, height: number): void {
+function drawPlinth(context: CanvasRenderer, style: ObjectVisualStyle,
+  x: number, y: number, width: number, height: number, lod: number): void {
   const extent: number = Math.min(width, height);
-  const lineWidth: number = Math.min(extent * 0.18,
-    Math.max(0.5, Math.min(3, extent * 0.035)));
+  const lineWidth: number = outlineWidth(extent);
   const inset: number = lineWidth * 0.5;
   const centerX: number = x + width * 0.5;
   const centerY: number = y + height * 0.5;
   const exhibitY: number = centerY - extent * 0.14;
 
   fillRect(context, x, y, width, height, style.fillColor);
-  if (extent >= 18) {
+  if (lod >= LOD_MIDDLE) {
     const rim: number = extent * 0.085;
     fillRect(context, x + rim, y + rim, width - rim * 2, height - rim * 2,
       FILL_WHITE);
@@ -684,21 +678,21 @@ function drawPlinth(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
   context.closePath();
   context.fill();
 
-  if (extent > 40) {
+  if (lod === LOD_HIGH) {
     context.strokeStyle = '#F0D2AA';
-    context.lineWidth = Math.min(extent * 0.015, 1.3);
+    context.lineWidth = Math.min(extent * 0.015, 0.75);
     drawLine(context, centerX - extent * 0.062, exhibitY - extent * 0.062,
       centerX + extent * 0.061, exhibitY - extent * 0.053);
   }
 }
 
-function drawRollup(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
-  x: number, y: number, width: number, height: number): void {
+function drawRollup(context: CanvasRenderer,
+  x: number, y: number, width: number, height: number, lod: number): void {
   const extent: number = Math.min(width, height);
-  const detailed: boolean = extent >= 18;
+  const detailed: boolean = lod >= LOD_MIDDLE;
 
-  // 中性 footprint 底色，仅填充、不描外框，避免“通用矩形框”观感。
-  fillRect(context, x, y, width, height, style.fillColor);
+  // 内缩中性底板托住海报边缘和卷筒。
+  fillRect(context, x + width * 0.12, y + height * 0.18, width * 0.76, height * 0.74, '#EFEBE1');
 
   // 长横向卷轴底盒，靠近 +y；所有比例均为正数，微小 extent 下也成立。
   const cassetteWidth: number = width * 0.86;
@@ -729,20 +723,20 @@ function drawRollup(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
   const footLeftX: number = cassetteX + cassetteWidth * 0.06;
   const footRightX: number = cassetteX + cassetteWidth * 0.94 - footWidth;
 
-  fillRect(context, posterX, posterY, posterWidth, posterThickness, '#247C72');
+  fillRect(context, posterX, posterY, posterWidth, posterThickness, '#53666C');
   if (connectionHeight > 0) {
     fillRect(context, connectionX, connectionTop, connectionWidth,
-      connectionHeight, '#DDE5E0');
+      connectionHeight, '#A2B0AE');
   }
 
   // 底盒本体：细绿边 + 浅灰绿面；不用描边，因此永不溢出。
   fillRect(context, cassetteX, cassetteY, cassetteWidth, cassetteHeight,
-    '#247C72');
+    '#53666C');
   fillRect(context, cassetteX + cassetteEdge, cassetteY + cassetteEdge,
-    cassetteInnerWidth, cassetteInnerHeight, '#DDE5E0');
+    cassetteInnerWidth, cassetteInnerHeight, '#A2B0AE');
 
-  fillRect(context, footLeftX, footY, footWidth, footHeight, '#247C72');
-  fillRect(context, footRightX, footY, footWidth, footHeight, '#247C72');
+  fillRect(context, footLeftX, footY, footWidth, footHeight, '#53666C');
+  fillRect(context, footRightX, footY, footWidth, footHeight, '#53666C');
 
   // 低 LOD：卷轴底盒 + 海报上缘 + 中央连接 + 稳定脚已足够识别。
   if (!detailed) {
@@ -761,10 +755,10 @@ function drawRollup(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
   const collarWidth: number = connectionWidth * 2.0;
   const collarHeight: number = cassetteHeight * 0.16;
   const collarX: number = x + (width - collarWidth) * 0.5;
-  fillRect(context, collarX, cassetteY, collarWidth, collarHeight, '#247C72');
+  fillRect(context, collarX, cassetteY, collarWidth, collarHeight, '#53666C');
 
   // 18..40 到此为止。
-  if (extent <= 40) {
+  if (lod < LOD_HIGH) {
     return;
   }
 
@@ -780,12 +774,12 @@ function drawRollup(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
 
   const jointRadius: number = Math.min(connectionWidth * 0.45,
     posterThickness * 0.55, cassetteHeight * 0.10);
-  fillCircle(context, x + width * 0.5, connectionTop, jointRadius, '#247C72');
+  fillCircle(context, x + width * 0.5, connectionTop, jointRadius, '#53666C');
 }
 
-function drawGeneric(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
+function drawGeneric(context: CanvasRenderer, style: ObjectVisualStyle,
   x: number, y: number, width: number, height: number): void {
-  const lineWidth: number = Math.max(1, Math.min(3, Math.min(width, height) * 0.035));
+  const lineWidth: number = Math.min(0.75, Math.min(width, height) * 0.16);
   const dash: number[] = [4, 3];
   context.setLineDash(dash);
   context.strokeStyle = style.strokeColor;
@@ -799,49 +793,49 @@ function drawGeneric(context: CanvasRenderingContext2D, style: ObjectVisualStyle
   drawLine(context, x + width * 0.8, y + height * 0.25,
     x + width * 0.2, y + height * 0.75);
   fillCircle(context, x + width * 0.5, y + height * 0.5,
-    Math.max(1.5, Math.min(width, height) * 0.08), style.detailColor);
+    Math.min(width, height) * 0.08, style.detailColor);
 }
 
-function drawShape(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
-  x: number, y: number, width: number, height: number): void {
+function drawShape(context: CanvasRenderer, style: ObjectVisualStyle,
+  x: number, y: number, width: number, height: number, lod: number): void {
   if (style.shape === 'chair') {
-    drawChair(context, style, x, y, width, height);
+    drawChair(context, style, x, y, width, height, lod);
     return;
   }
   if (style.shape === 'storage') {
-    drawStorage(context, style, x, y, width, height);
+    drawStorage(context, style, x, y, width, height, lod);
     return;
   }
   if (style.shape === 'sign') {
-    drawSign(context, style, x, y, width, height);
+    drawSign(context, style, x, y, width, height, lod);
     return;
   }
   if (style.shape === 'rollup') {
-    drawRollup(context, style, x, y, width, height);
+    drawRollup(context, x, y, width, height, lod);
     return;
   }
   if (style.shape === 'plant') {
-    drawPlant(context, style, x, y, width, height);
+    drawPlant(context, x, y, width, height, lod);
     return;
   }
   if (style.shape === 'plinth') {
-    drawPlinth(context, style, x, y, width, height);
+    drawPlinth(context, style, x, y, width, height, lod);
     return;
   }
   if (style.shape === 'display_table') {
-    drawDisplayTable(context, style, x, y, width, height);
+    drawDisplayTable(context, style, x, y, width, height, lod);
     return;
   }
   if (style.shape === 'reception') {
-    drawReception(context, style, x, y, width, height);
+    drawReception(context, style, x, y, width, height, lod);
     return;
   }
   if (style.shape === 'shelf') {
-    drawShelf(context, style, x, y, width, height);
+    drawShelf(context, style, x, y, width, height, lod);
     return;
   }
   if (style.shape === 'interactive_screen') {
-    drawInteractiveScreen(context, x, y, width, height);
+    drawInteractiveScreen(context, x, y, width, height, lod);
     return;
   }
   drawBase(context, style, x, y, width, height);
@@ -856,28 +850,61 @@ function drawShape(context: CanvasRenderingContext2D, style: ObjectVisualStyle,
  * local origin. Invalid contexts, centres or extents are ignored without
  * throwing; invalid runtime rotations are treated as 0 degrees.
  */
-export function drawObjectVisual(context: CanvasRenderingContext2D,
+export function drawObjectVisual(context: CanvasRenderer,
   imageKey: string, centerX: number, centerY: number,
-  width: number, height: number, rotation: Rotation): void {
+  width: number, height: number, rotation: Rotation,
+  images: ObjectImageCache = objectImageAssets): boolean {
   if (context === null || context === undefined) {
-    return;
+    return false;
   }
   if (!isFiniteNumber(centerX) || !isFiniteNumber(centerY)) {
-    return;
+    return false;
   }
   if (!isFiniteNumber(width) || !isFiniteNumber(height) || !(width > 0) || !(height > 0)) {
-    return;
+    return false;
   }
 
-  const style: ObjectVisualStyle = getObjectVisualStyle(imageKey);
   const degrees: number = normaliseRotation(rotation);
   const radians: number = degrees * Math.PI / 180;
   context.save();
   try {
     context.translate(centerX, centerY);
     context.rotate(radians);
-    drawShape(context, style, -width * 0.5, -height * 0.5, width, height);
+    context.setLineDash([]);
+    context.shadowBlur = 0;
+    context.shadowColor = 'transparent';
+    context.beginPath();
+    const asset = images.get(imageKey);
+    if (asset !== undefined && drawObjectImage(context, asset, width, height)) {
+      return true;
+    }
+    drawShape(context, getObjectVisualStyle(imageKey), -width * 0.5, -height * 0.5,
+      width, height, resolveLod(width, height));
+    return false;
   } finally {
-    context.restore();
+    try {
+      context.beginPath();
+    } finally {
+      context.restore();
+    }
+  }
+}
+
+function drawObjectImage(context: CanvasRenderer,
+  asset: ObjectImageAsset, width: number, height: number): boolean {
+  const scale = Math.min(width / asset.width, height / asset.height);
+  const imageWidth = asset.width * scale;
+  const imageHeight = asset.height * scale;
+  // The fitted image can be smaller than its footprint, especially for upright signs.
+  if (!(Math.min(imageWidth, imageHeight) >= 5)) {
+    return false;
+  }
+  try {
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(asset.pixels, -imageWidth * 0.5, -imageHeight * 0.5, imageWidth, imageHeight);
+    return true;
+  } catch (error) {
+    return false;
   }
 }

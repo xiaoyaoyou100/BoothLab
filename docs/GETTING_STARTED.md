@@ -6,7 +6,7 @@
 | --- | --- |
 | 主机与 IDE | Windows 11 x64，DevEco Studio 5.0.13.240 |
 | SDK | HarmonyOS SDK 5.0.5.165（API 17），兼容与目标版本 5.0.5(17) |
-| 工程 | ArkTS、ArkUI、Stage，Bundle com.example.boothlab，应用版本 1.0.0 |
+| 工程 | ArkTS、ArkUI、Stage，Bundle com.example.boothlab，应用内部版本 1.0.0，产品源码版本 V1.5.1 |
 | 构建目标 | 入口模块 entry、target default、product default、debug |
 | 构建工具 | Hvigor / Hvigor OHOS 插件 5.17.6，Node.js 18.20.1，JBR 17.0.12 |
 | 依赖 | OHPM 5.0.19。锁定开发依赖为 @ohos/hypium 1.0.21、@ohos/hamock 1.0.0。 |
@@ -19,10 +19,9 @@
 ~~~powershell
 git clone https://github.com/xiaoyaoyou100/BoothLab.git
 Set-Location BoothLab
-git switch --detach 205faeaa60e07673e7fd04662f344f4e751a19e8
 ~~~
 
-需要复现冻结验收时，使用上面的固定提交。在 DevEco Studio 打开工程根目录，配置 API 17 SDK，并同步工程依赖。选择 entry 为运行模块，选择 API 17 Phone 模拟器作为部署目标。安装并启动后，应看到展构的方案库，可新建命名方案并进入编辑器。
+在 DevEco Studio 打开工程根目录，配置 API 17 SDK，并同步工程依赖。选择 entry 为运行模块，选择 API 17 Phone 模拟器作为部署目标。安装并启动后，应看到展构的方案库，可新建命名方案并进入编辑器。
 
 ## Windows 命令行构建
 
@@ -36,7 +35,7 @@ $hvigor = Join-Path $devecoInstall 'tools\hvigor\bin\hvigorw.bat'
 & $hvigor assembleHap --mode module -p product=default -p module=entry@default -p buildMode=debug --no-daemon --offline
 ~~~
 
-验收归档中的命令完成 CompileArkTS 和 PackageHap，退出码为 0，产物位于 entry/build/default/outputs/default/entry-default-unsigned.hap。归档 HAP 为 1,087,311 字节，SHA-256 为 10C503DC0B64164B164D3BDF66F66ADBA98E2AC4238BEE0A6F1B6719F4E8CCDA。该指纹仅用于识别归档制品。
+验收归档中的命令完成 CompileArkTS 和 PackageHap，退出码为 0，产物位于 entry/build/default/outputs/default/entry-default-unsigned.hap。归档 HAP 为 5,068,440 字节，SHA-256 为 498D19CD4EE174E40CFA1B10BE74ED8C920B127045F6994E445E48BFD563B0EC。该指纹仅用于识别归档制品。
 
 ## 安装与签名
 

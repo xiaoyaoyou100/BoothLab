@@ -1,86 +1,131 @@
 # 展构 · BoothLab
 
-BoothLab 是一款 HarmonyOS 校园社团展位布局编辑应用，对应课程主题二「空间造物局」。筹备校园招新或社团展示时，可以先选展位底图，在二维画布上布置物件，检查重叠和入口占用，再把不同方案保存在本机，重启后继续编辑。
+**面向校园社团活动的 HarmonyOS 展位空间设计与成果交付工具**
 
-| 功能 | 操作与反馈 |
+BoothLab 用于校园社团招新、活动展示和展位布置。在本机选择模板，按真实尺寸布置物件，在二维画布上检查布局，保存并比较多份方案，最后导出布局图和物料清单。**V1.5.1 FinalPolish** 是最终产品源码版本。HarmonyOS 应用内部版本为 **1.0.0**（versionCode 1000000）。
+
+## 产品展示
+
+| 方案库 | 方案比较 | 物料清单 | PNG 导出设置 |
+| --- | --- | --- | --- |
+| <a href="docs/screenshots/v1.5.1/plan-library.png"><img src="docs/screenshots/v1.5.1/plan-library.png" width="175" alt="方案库与展位缩略图"></a> | <a href="docs/screenshots/v1.5.1/plan-comparison.png"><img src="docs/screenshots/v1.5.1/plan-comparison.png" width="175" alt="两份方案的缩略图与数据差异"></a> | <a href="docs/screenshots/v1.5.1/material-inventory.png"><img src="docs/screenshots/v1.5.1/material-inventory.png" width="175" alt="可筛选的十类物料清单"></a> | <a href="docs/screenshots/v1.5.1/export-settings.png"><img src="docs/screenshots/v1.5.1/export-settings.png" width="175" alt="三档 PNG 尺寸与导出选项"></a> |
+
+| 横屏设计报告 | 实际导出的 3600 × 2700 布局图 |
 | --- | --- |
-| 展位模板 | 标准型和转角型均为 600 × 400 cm，围挡、开放边和入口预留区不同。 |
-| 物件目录 | 十类物件按用途分类。目录、画布和方案缩略图显示各自的俯视形状。 |
-| Canvas 编辑 | 添加、点选、拖动、按 90° 旋转和删除。撤销与重做支持最近 50 次有效操作。 |
-| 布局检查 | 越界操作被拒绝。重叠和入口占用提示可定位到相关物件。 |
-| 视口 | 可缩放、平移、回到全图或聚焦物件。视图操作与物件坐标独立。 |
-| 方案库 | 命名、预览、重开、删除和本地保存。已验证三份独立方案在结束进程并重启后可以恢复。 |
+| <a href="docs/screenshots/v1.5.1/design-report-landscape.png"><img src="docs/screenshots/v1.5.1/design-report-landscape.png" width="420" alt="横屏报告双栏与分类累计面积"></a> | <a href="docs/screenshots/v1.5.1/layout-export.png"><img src="docs/screenshots/v1.5.1/layout-export.png" width="420" alt="按真实尺寸排列的十类展位物件俯视图"></a> |
 
-## 界面截图
+点击图片可查看原尺寸。另有[竖屏设计报告](docs/screenshots/v1.5.1/design-report-portrait.png)和[带预留区告警的草稿 PNG](docs/screenshots/v1.5.1/draft-with-warnings.png)。图像来自 API 17 Phone 模拟器的真实运行与文件保存。[公开证据与候选来源](docs/screenshots/v1.5.1/README.md)
 
-来自 HarmonyOS API 17 Phone 模拟器的验收原图。点击图片可查看原始尺寸。其余画面见[截图与演示脚本](docs/DEMO.md)。
+## 从建案到导出
 
-| 方案库首页 | 标准型模板 | 物件目录 |
-| --- | --- | --- |
-| <a href="docs/screenshots/01-library-home.png"><img src="docs/screenshots/01-library-home.png" width="200" alt="首次启动方案库"></a> | <a href="docs/screenshots/02-standard-template.png"><img src="docs/screenshots/02-standard-template.png" width="200" alt="模板选择表单，已选中标准型"></a> | <a href="docs/screenshots/04-object-catalog.png"><img src="docs/screenshots/04-object-catalog.png" width="200" alt="物件目录全部分类"></a> |
+| 环节 | 功能 |
+| --- | --- |
+| 建案与选物 | 选择 600 × 400 cm 的标准型或转角型展位，开放边、围挡及预留区各有区别。目录提供六个分类、十类带厘米尺寸的物件。 |
+| 编辑与检查 | 添加、选择、拖动、按 90° 旋转和删除，支持 50 步撤销与重做。越界操作会被拒绝，物件重叠与预留区占用会显示可定位的提示。 |
+| 查看与横屏 | 100%–250% 缩放、平移、全图与物件聚焦。真实横屏工作台继续使用同一编辑会话，切换方向时保留方案与撤销重做历史。 |
+| 保存与管理 | 方案库支持缩略图、搜索、排序、重命名、复制、打开与确认删除。使用 Preferences 保存到本机，支持主备快照及异常恢复。 |
+| 比较与分析 | 并排比较方案及数值差。设计报告汇总面积、二维去重占地、占地率、重叠面积与预留区占用，并展示分类图表和布局问题。 |
+| 统计与交付 | 按名称或分类筛选物料，查看数量、尺寸及面积。经系统文件选择器保存三档 PNG（1200 × 900、2400 × 1800、3600 × 2700）或 UTF-8 BOM CSV 完整物料清单。PNG 可显示告警区域、编号图例与未保存草稿标记。 |
 
-| 90° 旋转 | 入口提醒 | 250% 视口 |
-| --- | --- | --- |
-| <a href="docs/screenshots/05-editor-rotation.png"><img src="docs/screenshots/05-editor-rotation.png" width="200" alt="接待台旋转九十度"></a> | <a href="docs/screenshots/06-layout-warnings.png"><img src="docs/screenshots/06-layout-warnings.png" width="200" alt="入口预留区提醒"></a> | <a href="docs/screenshots/07-viewport.png"><img src="docs/screenshots/07-viewport.png" width="200" alt="放大视图下调整物件"></a> |
+## 技术架构
 
-| 三份方案 | 重开十件布局 | 重启后续编 |
-| --- | --- | --- |
-| <a href="docs/screenshots/08-three-plans.png"><img src="docs/screenshots/08-three-plans.png" width="200" alt="三份方案及缩略图"></a> | <a href="docs/screenshots/09-reopened-layout.png"><img src="docs/screenshots/09-reopened-layout.png" width="200" alt="重开已保存的十类物件布局"></a> | <a href="docs/screenshots/10-recovery.png"><img src="docs/screenshots/10-recovery.png" width="200" alt="进程重启后继续编辑"></a> |
-
-标准型下侧开放。[转角型模板截图](docs/screenshots/03-corner-template.png)展示右侧和下侧两条开放边。
-
-## 技术栈与工程结构
-
-工程使用 ArkTS、ArkUI Canvas、Stage 模型和 Preferences。归档环境使用 DevEco Studio 5.0.13.240、HarmonyOS SDK 5.0.5.165（API 17）、OHPM 5.0.19、Hvigor 5.17.6 和 Hypium 1.0.21。
-
-~~~text
-AppScope/                        应用配置与资源
-entry/src/main/ets/
-  entryability/                  Stage 应用入口
-  pages/                         页面状态与业务串接
-  components/                    编辑器、物件目录、方案库和缩略图
-  catalog/                       模板与物件静态数据
-  model/                         方案、物件与公共接口
-  engine/                        编辑、几何校验和撤销重做
-  application/                   变更通知、保存与重建协调
-  repository/                    方案管理、序列化与恢复
-  storage/                       Preferences 适配
-entry/src/test/                  宿主测试源码
-entry/src/ohosTest/              独立设备测试目标
-软件需求说明书/                    课程软件需求说明书原件
-docs/                            技术文档与设备截图
+~~~mermaid
+flowchart TD
+  Ability["EntryAbility / EditorWindowSession"] --> Index["ArkUI Index"]
+  Index --> Editor["EditorWorkspace / Viewport"]
+  Index --> Library["PlanLibrary / 方案管理 / 方案比较"]
+  Index --> Repo["PlanRepository"]
+  Index --> Analysis["PlanAnalysis"]
+  Index --> Report["PlanReport"]
+  Editor --> Controller["EditorController"]
+  Controller --> Geom["GeometryEngine"]
+  Controller --> Validate["LayoutValidator"]
+  Controller --> History["HistoryManager"]
+  Library --> Thumb["PlanThumbnail"]
+  Editor --> Visuals["ObjectVisuals / 共享 Canvas 绘制"]
+  Thumb --> Visuals
+  Visuals --> Cache["ObjectImageAssets / PixelMap 缓存"]
+  Loader["ObjectImageLoader"] --> Cache
+  Repo --> Pref["PreferencesStore / 本地主备快照"]
+  Analysis --> Geom
+  Analysis --> Validate
+  Analysis --> Inventory["MaterialInventory"]
+  Analysis --> Report
+  Report --> PNG["ExportRenderer / PNG"]
+  Report --> CSV["InventoryCsv / CSV"]
+  PNG --> Visuals
+  Report --> Save["FileExportService"]
+  Save --> Picker["系统 DocumentViewPicker"]
 ~~~
 
-## 快速开始
+[历史架构与核心数据流](docs/ARCHITECTURE.md) · [课程需求追踪](docs/REQUIREMENTS_TRACEABILITY.md)
 
-1. 克隆仓库，用 DevEco Studio 打开工程根目录并同步 OHPM 依赖。
-2. 配置 HarmonyOS API 17 SDK。选择模块 entry、产品 default 和 debug 构建模式。
-3. 执行 debug 构建。正式验收使用 HarmonyOS API 17 Phone 模拟器。其他设备须满足工程的 SDK 兼容条件及目标设备的签名要求，按需为 unsigned HAP 配置签名后再部署。
-4. 启动应用进入方案库，输入名称并选择模板，新建展位方案。添加物件后可拖动、旋转或删除。保存后从方案库重开并继续编辑。
+## 开发环境与快速开始
+
+冻结环境为 DevEco Studio 5.0.13.240、HarmonyOS SDK 5.0.5.165（API 17）、OHPM 5.0.19、Hvigor 5.17.6 和 Hypium 1.0.21。工程采用 ArkTS、ArkUI、Canvas、PixelMap、Stage 模型和 Preferences。
+
+~~~powershell
+git clone https://github.com/xiaoyaoyou100/BoothLab.git
+Set-Location BoothLab
+~~~
+
+1. 在 DevEco Studio 打开仓库根目录，配置 HarmonyOS API 17 SDK 并同步 OHPM 依赖。
+2. 选择产品 **default**、模块 **entry** 和 **debug**，在 API 17 Phone 模拟器上运行。兼容设备请按目标环境配置调试签名。
+3. 启动后新建方案，选择模板并添加物件，按布局提示调整后保存。从编辑器打开设计报告，或回方案库比较，再保存 PNG 或 CSV。
+
+Windows 命令行可使用 DevEco Studio 随附的启动器，按安装位置替换下面的目录。HAP 构建包含 CompileArkTS。
+
+~~~powershell
+$devecoInstall = '<DevEco Studio 安装目录>'
+$ohpm = Join-Path $devecoInstall 'tools\ohpm\bin\ohpm.bat'
+$hvigor = Join-Path $devecoInstall 'tools\hvigor\bin\hvigorw.bat'
+& $ohpm install
+& $hvigor assembleHap --mode module -p product=default -p module=entry@default -p buildMode=debug --no-daemon
+& $hvigor test --mode module -p product=default -p module=entry@default -p buildMode=debug --no-daemon
+~~~
 
 [运行指南与签名说明](docs/GETTING_STARTED.md)
 
-## 测试与验收
+## 定稿验收
 
-固定验收提交为 205faeaa60e07673e7fd04662f344f4e751a19e8。默认 Hypium 233/233，独立 Viewport 数学测试 12/12，CompileArkTS 和 assembleHap 均 PASS。API 17 Phone 的 INT-01、INT-02、INT-03 均 PASS。UX03 最终矩阵为 **10 PASS / 1 PARTIAL / 1 NOT RUN**，结论为 LIMITED_ACCEPTED。
+| 范围 | 冻结验收结果 |
+| --- | --- |
+| 自动化 | 默认 Hypium **279/279**，独立 Viewport **12/12**，合计 291 项通过。另行执行的隔离探针单独记账。 |
+| 构建 | CompileArkTS 与 assembleHap 通过，冻结制品为 debug unsigned。 |
+| API 17 Phone 模拟器 | 核心业务、横竖屏与编辑会话、显式保存与强停恢复通过。 |
+| 文件导出 | 三档 PNG 均实际保存并独立解码。CSV 实际保存并独立解析，核对完整行、BOM 与 CRLF。 |
 
-[测试入口与证据](docs/TESTING.md) · [需求追踪](docs/REQUIREMENTS_TRACEABILITY.md)
+结果来自 V1.5.1 本地冻结验收。[测试入口与历史证据](docs/TESTING.md)
 
-## 成员与协作
+## 版本演进
 
-- 郑鑫越（xiaoyaoyou100）负责 Canvas 编辑器、几何与碰撞、撤销重做、视口和系统集成。
-- 贾云翔（jiayunxiang123）负责展位模板、物件目录和十类视觉、方案管理、Preferences 持久化与恢复。
+| 版本 | 主要成果 |
+| --- | --- |
+| V1.0 | 课程核心工程，二维编辑、布局检查与持久化 |
+| V1.1 | Canvas 建筑平面视觉 |
+| V1.2 | ImageGen 物件美术升级 |
+| V1.3 | 高清素材与真实横屏工作台 |
+| V1.4 | 全局产品界面优化 |
+| V1.5 | 方案管理、分析、比较与文件交付 |
+| V1.5.1 | 物料、报告、交互和 PNG 成果最终定稿 |
 
-两名成员使用自己的 GitHub 账号提交代码，通过 GitHub PR 集成模块。UX 阶段的代表提交包括郑鑫越的[编辑器与视口调整](https://github.com/xiaoyaoyou100/BoothLab/commit/1ddd688da97fb359505bf19589c6edd862f5fc0f)和贾云翔的[目录、视觉与方案库优化](https://github.com/xiaoyaoyou100/BoothLab/commit/3397f572851c14e26ac1eeb8bc5d27363e224582)。
+## 团队
 
-[成员提交与职责](docs/CONTRIBUTORS.md) · [已合并的 UX PR #8](https://github.com/xiaoyaoyou100/BoothLab/pull/8)
+- **郑鑫越**负责空间编辑器、几何与布局检查、撤销重做、Canvas、视口与横屏、空间分析和报告、PNG 导出及最终集成。[xiaoyaoyou100](https://github.com/xiaoyaoyou100)
+- **贾云翔**负责展位模板与目录、物件美术和共享渲染、方案库与管理、持久化与恢复、方案比较、物料与 CSV。[jiayunxiang123](https://github.com/jiayunxiang123)
 
-## 文档与使用边界
+成员职责、Git 署名及负责人验收分别记录。定稿开发由 Codex 辅助实施，物件美术使用 OpenAI ImageGen，V1.1 早期亦有 DeepSeek 辅助记录。本次源码发布由队长账号组织，包含 B 职责模块的团队集成。[成员职责与历史提交](docs/CONTRIBUTORS.md)
 
-[软件需求说明书](软件需求说明书/软件需求说明书.docx) · [系统架构](docs/ARCHITECTURE.md) · [功能说明](docs/FEATURES.md) · [演示脚本](docs/DEMO.md) · [已知限制](docs/LIMITATIONS.md)
+## 使用边界
 
-课程验收覆盖指定 API 17 Phone。视觉专项有部分覆盖，设备破坏性恢复、真实多指并发、大字体及 Tablet／2in1 未执行。验收制品是 debug unsigned HAP。
+- 面向两种内置展位模板和十类内置物件。ImageGen 素材服务于视觉表达，业务几何采用真实尺寸的二维矩形占地。立式海报架沿用 V1.2 素材。
+- 布局检查采用教学规则。消防、建筑及工程安全认证需另行完成。极密布局可能为同类物件使用共享编号，图例汇总实际数量。
+- 主要设备证据来自 API 17 Phone 模拟器，部分画面来自仅有报告图表刻度表达式差异的前一候选。定量 FPS、长期压力、物理手机与完整兼容矩阵尚未验证。
+- 验收 HAP 为 debug unsigned。方案数据保存在本机，云端同步和多人实时协作未提供。
+
+[验收范围与历史限制](docs/LIMITATIONS.md) · [软件需求说明书](软件需求说明书/软件需求说明书.docx)
+
 
 ## 许可证
 
-当前版本没有独立的 LICENSE 文件，项目尚未在 README 中声明开源许可证。
+仓库目前未声明许可证。

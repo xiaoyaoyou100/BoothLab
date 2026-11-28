@@ -24,36 +24,58 @@ import {
 } from '../repository/RecoveryContracts';
 import { PreferencesStore } from '../storage/PreferencesStore';
 import { PlanLibrary } from '../components/plan/PlanLibrary';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { analyzePlan, PlanAnalysis } from '../application/PlanAnalysis';
+import { PlanReport } from '../components/productivity/PlanReport';
+import { PlanManagement } from '../components/productivity/PlanManagement';
+import { PlanComparison } from '../components/productivity/PlanComparison';
 import { EditorWorkspace } from '../components/editor/EditorWorkspace';
+import { EditorBackHandler } from '../components/editor/EditorBackHandler';
+import { EDITOR_WINDOW_SESSION, EditorWindowSession } from '../application/EditorWindowSession';
+import { EditorOrientationState } from '../application/EditorOrientationCoordinator';
 import { SaveCoordinator } from '../application/SaveCoordinator';
 import {
   RebuildCoordinator,
   RebuildUiSnapshot
 } from '../application/RebuildCoordinator';
 
-const COLOR_PAGE: string = '#F7F8F4';
-const COLOR_PRIMARY: string = '#247C72';
-const COLOR_TEXT: string = '#263B41';
-const COLOR_MUTED: string = '#6B7C80';
-const COLOR_BORDER: string = '#E5EBE7';
-const COLOR_DANGER: string = '#B23A2E';
-const COLOR_CARD: string = '#FFFFFF';
+import { Studio, StudioBrand, StudioStatus } from '../components/StudioTheme';
 
 @Entry
 @Component
 struct Index {
   @State phase: string = 'loading';
+  @State pdMode: string = '';
+  @State pdTab: string = '';
+  @State pdBusy: boolean = false;
+  @State pdMessage: string = '';
+  @State pdSavedCopy: boolean = false;
+  private pdSource: BoothPlan | null = null;
+  private pdCandidates: BoothPlan[] = [];
+  private pdReport: PlanAnalysis | null = null;
+  private pdOther: PlanAnalysis | null = null;
+  private pdInitialTab: string = '';
   @State bootstrapError: string = '';
 
   @State plans: BoothPlan[] = [];
   @State libraryBusy: boolean = false;
   @State libraryMessage: string = '';
+  @State createExpanded: boolean = false;
 
   @State editorPlan: BoothPlan | null = null;
   @State editorSaveState: SaveState = 'Dirty';
   @State editorSaveBusy: boolean = false;
   @State editorClosing: boolean = false;
   @State editorMessage: string = '';
+  @State landscape: boolean = false;
+  @State orientationPending: boolean = false;
+  @State editorWindowWidth: number = 0;
+  @State orientationMessage: string = '';
+
+  private editorBack: EditorBackHandler = new EditorBackHandler();
+  private editorWindow: EditorWindowSession | null = null;
+  private pageHidden: boolean = false;
+  private skippedDirectionHide: boolean = false;
 
   // Recovery-page controls. The coordinator owns the transition rules; Index
   // mirrors its immutable snapshot into primitives so ArkUI re-renders.
@@ -75,10 +97,41 @@ struct Index {
   private saveRequests: number = 0;
 
   aboutToAppear(): void {
+    this.editorWindow = this.getUIContext().getSharedLocalStorage()?.
+      get<EditorWindowSession>(EDITOR_WINDOW_SESSION) ?? null;
+    this.editorWindow?.attach((state: EditorOrientationState) => {
+      this.landscape = state.landscape;
+      this.orientationPending = state.pending;
+      this.editorWindowWidth = state.width;
+      this.orientationMessage = state.message;
+    }, () => {
+      // The ability lifecycle distinguishes real backgrounding during a rotation.
+      if (!this.pageHidden || this.skippedDirectionHide) {
+        this.saveOnHide();
+      }
+    });
     this.bootstrap();
   }
 
+  aboutToDisappear(): void {
+    this.editorWindow?.detach();
+    this.editorWindow = null;
+  }
+
+  onPageShow(): void {
+    this.pageHidden = false;
+    this.skippedDirectionHide = false;
+  }
+
   onPageHide(): void {
+    this.pageHidden = true;
+    this.skippedDirectionHide = this.orientationPending;
+    if (!this.skippedDirectionHide) {
+      this.saveOnHide();
+    }
+  }
+
+  private saveOnHide(): void {
     // Best-effort formal save only. Completion state is read from the
     // coordinator after the real promise resolves; nothing is claimed early.
     const coordinator: SaveCoordinator | null = this.coordinator;
@@ -97,15 +150,130 @@ struct Index {
     });
   }
 
+  private openResults(mode: string, planId: string = ''): void {
+    if (this.pdMode !== '' || this.libraryBusy) {
+      return;
+    }
+    const editor = this.phase === 'editor';
+    const snapshot = editor ? this.coordinator?.getDraft() : this.repository?.loadPlan(planId).data;
+    if (snapshot === null || snapshot === undefined) {
+      return;
+    }
+    this.pdMessage = '';
+    try {
+      if (mode === 'report' || mode === 'export') {
+        this.pdReport = analyzePlan(snapshot, editor && this.editorSaveState !== 'Saved');
+        this.pdTab = mode;
+        this.pdInitialTab = mode;
+        this.pdMode = 'results';
+      } else {
+        this.pdSource = snapshot;
+        this.pdCandidates = this.plans.filter((plan: BoothPlan): boolean => plan.id !== snapshot.id);
+        this.pdMode = mode;
+      }
+    } catch (error) {
+      if (editor) {
+        this.editorMessage = (error as BusinessError).message;
+      } else {
+        this.libraryMessage = (error as BusinessError).message;
+      }
+    }
+  }
+
+  private closeProductivity(): void {
+    if (this.pdBusy) {
+      return;
+    }
+    if (this.pdMode === 'results' && this.pdTab === 'preview') {
+      this.pdTab = 'export';
+      return;
+    }
+    if (this.pdMode === 'results' && this.pdTab !== this.pdInitialTab) {
+      this.pdTab = this.pdInitialTab;
+      return;
+    }
+    if (this.pdMode === 'comparison') {
+      this.pdMode = 'compare';
+      return;
+    }
+    this.pdMode = '';
+    this.pdSource = null;
+    this.pdCandidates = [];
+    this.pdReport = null;
+    this.pdOther = null;
+  }
+
+  private async saveManagement(name: string, openCopy: boolean): Promise<void> {
+    const repository = this.repository;
+    const source = this.pdSource;
+    const duplicate = this.pdMode === 'duplicate';
+    if (repository === null || source === null || this.pdBusy) {
+      return;
+    }
+    this.pdBusy = true;
+    this.pdMessage = '';
+    try {
+      const result = await (duplicate ? repository.duplicatePlan(source.id, name) : repository.renamePlan(source.id, name));
+      if (result.code !== 'OK' || result.data === undefined) {
+        this.pdMessage = result.message;
+        return;
+      }
+      this.plans = repository.listPlans();
+      this.libraryMessage = result.message;
+      if (duplicate) {
+        // Keep the completed confirmation above the library for the double-click gesture window.
+        this.pdSavedCopy = true;
+        await new Promise<void>((resolve) => { setTimeout(resolve, 380); });
+        this.pdSavedCopy = false;
+      }
+      this.pdBusy = false;
+      this.closeProductivity();
+      if (duplicate && openCopy) {
+        await this.handleOpen(result.data.id);
+      }
+    } finally {
+      this.pdBusy = false;
+    }
+  }
+
+  private compareWith(id: string): void {
+    const source = this.pdSource;
+    const target = this.pdCandidates.find((plan: BoothPlan): boolean => plan.id === id);
+    if (source === null || target === undefined || source.id === target.id) {
+      return;
+    }
+    try {
+      this.pdReport = analyzePlan(source);
+      this.pdOther = analyzePlan(target);
+      this.pdMode = 'comparison';
+    } catch (error) {
+      this.pdMessage = (error as BusinessError).message;
+    }
+  }
+
   onBackPress(): boolean {
+    if (this.pdMode !== '') {
+      this.closeProductivity();
+      return true;
+    }
     if (this.phase === 'editor') {
-      this.leaveEditor();
+      if (!this.editorBack.handle() && !this.orientationPending && !this.landscape) {
+        this.leaveEditor();
+      }
+      return true;
+    }
+    if (this.phase === 'library' && this.createExpanded) {
+      if (!this.libraryBusy) {
+        this.createExpanded = false;
+        this.libraryMessage = '';
+      }
       return true;
     }
     return false;
   }
 
   build() {
+    Stack() {
     Column() {
       if (this.phase === 'loading') {
         this.loadingView()
@@ -118,9 +286,25 @@ struct Index {
           saveBusy: this.editorSaveBusy,
           closing: this.editorClosing,
           message: this.editorMessage,
+          landscape: this.landscape,
+          orientationPending: this.orientationPending,
+          directionMessage: this.orientationMessage,
+          windowWidth: this.editorWindowWidth,
+          backHandler: this.editorBack,
+          onOrientationRequest: (landscape: boolean): boolean => {
+            this.orientationMessage = '';
+            const accepted = this.editorWindow?.request(landscape,
+              this.editorSaveBusy || this.editorSaveState === 'Saving' ||
+                (this.coordinator?.isSaving() ?? false), this.editorClosing) ?? false;
+            if (this.editorWindow === null) {
+              this.orientationMessage = '当前窗口无法切换横屏';
+            }
+            return accepted;
+          },
           onChanged: (plan: BoothPlan): void => {
             this.handleEditorChanged(plan);
           },
+          onResults: (): void => { this.openResults('report'); },
           onSave: (): void => {
             this.handleEditorSave();
           },
@@ -131,11 +315,14 @@ struct Index {
       } else {
         PlanLibrary({
           plans: this.plans,
+          createExpanded: $createExpanded,
+          onCreateFormChange: () => { this.libraryMessage = ''; },
           busy: this.libraryBusy,
           message: this.libraryMessage,
           onCreate: (name: string, templateId: string): void => {
             this.handleCreate(name, templateId);
           },
+          onProductivity: (mode: string, planId: string): void => { this.openResults(mode, planId); },
           onOpen: (planId: string): void => {
             this.handleOpen(planId);
           },
@@ -147,20 +334,37 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(COLOR_PAGE)
+    .backgroundColor(Studio.page)
+    .visibility(this.pdMode === '' ? Visibility.Visible : Visibility.Hidden)
+    if (this.pdMode === 'results' && this.pdReport !== null) {
+      PlanReport({ report: this.pdReport as PlanAnalysis, tab: $pdTab, busy: $pdBusy,
+        onBack: () => this.closeProductivity() })
+    } else if (this.pdMode === 'comparison' && this.pdReport !== null && this.pdOther !== null) {
+      PlanComparison({ left: this.pdReport as PlanAnalysis, right: this.pdOther as PlanAnalysis,
+        onBack: () => this.closeProductivity() })
+    } else if (this.pdMode !== '' && this.pdSource !== null) {
+      PlanManagement({ source: this.pdSource as BoothPlan, candidates: this.pdCandidates,
+        mode: this.pdMode, busy: this.pdBusy, message: this.pdMessage, savedCopy: this.pdSavedCopy,
+        onBack: () => this.closeProductivity(),
+        onSubmit: (name: string, openCopy: boolean) => { this.saveManagement(name, openCopy); },
+        onCompare: (id: string) => this.compareWith(id) })
+    }
+    }.width('100%').height('100%')
   }
 
   @Builder
   loadingView() {
-    Column({ space: 12 }) {
-      LoadingProgress()
-        .width(40)
-        .height(40)
-        .color(COLOR_PRIMARY)
-      Text('正在恢复方案库…')
-        .fontSize(15)
-        .fontColor(COLOR_TEXT)
-        .accessibilityText('正在恢复方案库')
+    Column({ space: 20 }) {
+      StudioBrand({ prominent: true })
+      Row().width(44).height(4).backgroundColor(Studio.wood).borderRadius(2)
+      Row({ space: 8 }) {
+        LoadingProgress().width(20).height(20).color(Studio.primary).accessibilityLevel('no')
+        Text('正在恢复方案库…')
+          .id('bootstrap-loading')
+          .fontSize(14)
+          .fontColor(Studio.muted)
+          .accessibilityText('正在恢复方案库')
+      }
     }
     .width('100%')
     .height('100%')
@@ -171,26 +375,24 @@ struct Index {
   bootstrapErrorView() {
     Scroll() {
       Column({ space: 12 }) {
+        StudioBrand()
         Text('方案库无法打开')
           .fontSize(21)
           .fontWeight(FontWeight.Bold)
-          .fontColor(COLOR_DANGER)
+          .fontColor(Studio.danger)
           .accessibilityText('方案库无法打开')
-        Text(this.bootstrapError)
-          .id('bootstrap-error')
-          .fontSize(14)
-          .fontColor(COLOR_TEXT)
-          .textAlign(TextAlign.Center)
-          .accessibilityText('错误详情：' + this.bootstrapError)
+        StudioStatus({
+          message: this.bootstrapError, color: Studio.danger, fill: Studio.dangerTint, elementId: 'bootstrap-error'
+        })
         Text('原始方案数据无法直接恢复使用。应用不会自动清空方案库，也不会导入演示方案。')
           .fontSize(13)
-          .fontColor(COLOR_MUTED)
+          .fontColor(Studio.muted)
           .textAlign(TextAlign.Center)
         if (this.rebuildReviewMessage.length > 0) {
           Text('恢复审查：' + this.rebuildReviewMessage)
             .id('rebuild-review-message')
             .fontSize(13)
-            .fontColor(COLOR_TEXT)
+            .fontColor(Studio.text)
             .textAlign(TextAlign.Center)
             .accessibilityText('恢复审查结果：' + this.rebuildReviewMessage)
         }
@@ -198,7 +400,7 @@ struct Index {
           Text(this.rebuildGuidance)
             .id('rebuild-blocked-reason')
             .fontSize(13)
-            .fontColor(COLOR_MUTED)
+            .fontColor(Studio.muted)
             .textAlign(TextAlign.Center)
             .accessibilityText('重建可用性说明：' + this.rebuildGuidance)
         }
@@ -206,7 +408,7 @@ struct Index {
           Text('重建失败：' + this.rebuildFailureMessage)
             .id('rebuild-failure')
             .fontSize(13)
-            .fontColor(COLOR_DANGER)
+            .fontColor(Studio.danger)
             .textAlign(TextAlign.Center)
             .accessibilityText('重建失败：' + this.rebuildFailureMessage)
         }
@@ -214,7 +416,7 @@ struct Index {
           Text('损坏快照归档 ID：' + this.rebuildArchiveId)
             .id('rebuild-archive-id')
             .fontSize(13)
-            .fontColor(COLOR_TEXT)
+            .fontColor(Studio.text)
             .textAlign(TextAlign.Center)
             .accessibilityText('损坏快照归档 ID：' + this.rebuildArchiveId)
         }
@@ -223,13 +425,13 @@ struct Index {
             LoadingProgress()
               .width(28)
               .height(28)
-              .color(COLOR_PRIMARY)
+              .color(Studio.primary)
             Text('正在重建方案库…')
               .fontSize(14)
-              .fontColor(COLOR_TEXT)
+              .fontColor(Studio.text)
             Text('重建期间已禁用重复操作，请等待完成。')
               .fontSize(12)
-              .fontColor(COLOR_MUTED)
+              .fontColor(Studio.muted)
               .textAlign(TextAlign.Center)
           }
           .id('rebuild-progress')
@@ -244,13 +446,13 @@ struct Index {
             Button('重试读取')
               .id('bootstrap-retry')
               .type(ButtonType.Normal)
-              .height(42)
+              .constraintSize({ minHeight: Studio.control })
               .layoutWeight(1)
               .fontSize(15)
               .fontWeight(FontWeight.Medium)
               .fontColor('#FFFFFF')
-              .backgroundColor(COLOR_PRIMARY)
-              .borderRadius(10)
+              .backgroundColor(Studio.primary)
+              .borderRadius(Studio.corner)
               .enabled(this.rebuildCanRetryRead)
               .opacity(this.rebuildCanRetryRead ? 1 : 0.45)
               .accessibilityText('重新读取方案库恢复状态')
@@ -261,13 +463,13 @@ struct Index {
               Button('重新尝试重建')
                 .id('rebuild-retry')
                 .type(ButtonType.Normal)
-                .height(42)
+                .constraintSize({ minHeight: Studio.control })
                 .layoutWeight(1)
                 .fontSize(15)
                 .fontWeight(FontWeight.Medium)
                 .fontColor('#FFFFFF')
-                .backgroundColor(COLOR_DANGER)
-                .borderRadius(10)
+                .backgroundColor(Studio.danger)
+                .borderRadius(Studio.corner)
                 .accessibilityText('重新尝试重建方案库，需再次确认')
                 .onClick(() => {
                   this.handleRebuildRequest();
@@ -276,13 +478,13 @@ struct Index {
               Button('重建方案库')
                 .id('rebuild-entry')
                 .type(ButtonType.Normal)
-                .height(42)
+                .constraintSize({ minHeight: Studio.control })
                 .layoutWeight(1)
                 .fontSize(15)
                 .fontWeight(FontWeight.Medium)
                 .fontColor('#FFFFFF')
-                .backgroundColor(COLOR_DANGER)
-                .borderRadius(10)
+                .backgroundColor(Studio.danger)
+                .borderRadius(Studio.corner)
                 .accessibilityText('重建方案库，需要独立二次确认')
                 .onClick(() => {
                   this.handleRebuildRequest();
@@ -299,7 +501,7 @@ struct Index {
     .width('100%')
     .height('100%')
     .scrollBar(BarState.Off)
-    .backgroundColor(COLOR_PAGE)
+    .backgroundColor(Studio.page)
   }
 
   @Builder
@@ -308,27 +510,27 @@ struct Index {
       Text('再次确认重建')
         .fontSize(16)
         .fontWeight(FontWeight.Bold)
-        .fontColor(COLOR_DANGER)
+        .fontColor(Studio.danger)
         .accessibilityText('再次确认重建')
       Text('确认后将先归档两份原始损坏快照，再把方案库重建为空白。原方案内容无法恢复，也不会导入演示方案。')
         .fontSize(13)
-        .fontColor(COLOR_TEXT)
+        .fontColor(Studio.text)
         .textAlign(TextAlign.Center)
       Text('取消不会改变方案数据，也不会改变已有归档。')
         .fontSize(12)
-        .fontColor(COLOR_MUTED)
+        .fontColor(Studio.muted)
         .textAlign(TextAlign.Center)
       Row({ space: 10 }) {
         Button('取消')
           .id('rebuild-cancel')
           .type(ButtonType.Normal)
-          .height(42)
+          .constraintSize({ minHeight: Studio.control })
           .layoutWeight(1)
           .fontSize(15)
-          .fontColor(COLOR_TEXT)
-          .backgroundColor(COLOR_PAGE)
-          .borderRadius(10)
-          .border({ width: 1, color: COLOR_BORDER })
+          .fontColor(Studio.text)
+          .backgroundColor(Studio.page)
+          .borderRadius(Studio.corner)
+          .border({ width: 1, color: Studio.line })
           .enabled(this.rebuildCanCancel)
           .accessibilityText('取消重建，不改变方案数据和归档')
           .onClick(() => {
@@ -337,13 +539,13 @@ struct Index {
         Button('确认重建')
           .id('rebuild-confirm')
           .type(ButtonType.Normal)
-          .height(42)
+          .constraintSize({ minHeight: Studio.control })
           .layoutWeight(1)
           .fontSize(15)
           .fontWeight(FontWeight.Medium)
           .fontColor('#FFFFFF')
-          .backgroundColor(COLOR_DANGER)
-          .borderRadius(10)
+          .backgroundColor(Studio.danger)
+          .borderRadius(Studio.corner)
           .enabled(this.rebuildCanConfirm)
           .accessibilityText('确认重建方案库，先归档再写入空库')
           .onClick(() => {
@@ -355,9 +557,9 @@ struct Index {
     .id('rebuild-confirm-panel')
     .width('100%')
     .padding(12)
-    .backgroundColor(COLOR_CARD)
-    .borderRadius(10)
-    .border({ width: 1, color: COLOR_BORDER })
+    .backgroundColor(Studio.surface)
+    .borderRadius(Studio.corner)
+    .border({ width: 1, color: Studio.line })
     .accessibilityText('重建二次确认面板')
   }
 
@@ -666,6 +868,7 @@ struct Index {
       this.refreshPlans();
       return;
     }
+    this.createExpanded = false;
     this.editorPlan = plan;
     this.editorSaveState = this.coordinator.getState();
     this.editorSaveBusy = false;
