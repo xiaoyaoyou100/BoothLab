@@ -1,8 +1,25 @@
 import { describe, expect, it } from '@ohos/hypium';
 import { listCatalogItems } from '../main/ets/catalog/ObjectCatalogData';
 import { BoothPlan, LayoutIssue, OperationResult, PlacedObject, Rect } from '../main/ets/model/BoothModels';
+import { PlanRepository } from '../main/ets/repository/PlanRepository';
+import { MemorySnapshotStorage } from '../main/ets/repository/MemorySnapshotStorage';
+import { errorResult } from '../main/ets/repository/PlanValidator';
 import { analyzePlan, measureSpace } from '../main/ets/application/PlanAnalysis';
 import { exportHighlights } from '../main/ets/application/ExportRenderer';
+import { csvTextField, inventoryCsv } from '../main/ets/application/InventoryCsv';
+import { duplicateName } from '../main/ets/components/productivity/PlanManagement';
+
+class FailingStorage extends MemorySnapshotStorage {
+  fail: boolean = false;
+  writes: number = 0;
+
+  write(primary: string, backup: string | null): Promise<OperationResult<boolean>> {
+    this.writes++;
+    return this.fail ? Promise.resolve(errorResult<boolean>('PERSISTENCE_ERROR', 'Test failure')) :
+      super.write(primary, backup);
+  }
+}
+
 function near(actual: number, value: number): void {
   expect(Math.abs(actual - value) < 1e-9).assertTrue();
 }
@@ -44,6 +61,9 @@ export default function productivityTest(): void {
         centerY: 55 + Math.floor(index / 4) * 115, rotation: 0, zIndex: index
       }));
       const analysis = analyzePlan(fixture(objects));
+      expect(analysis.inventory.rows.length).assertEqual(10);
+      expect(analysis.inventory.quantity).assertEqual(10);
+      near(analysis.inventory.area, 4.54);
       near(analysis.space.occupied, 4.54);
       near(analysis.space.total, 24);
       near(analysis.space.free, 19.46);
@@ -86,6 +106,7 @@ export default function productivityTest(): void {
       near(analysis.space.reserved, 1.44);
       near(analysis.space.reservedOccupied, 0.708);
       near(analysis.space.occupied, 0.708);
+      near(analysis.inventory.area, 0.72);
       expect(analysis.errors).assertEqual(1);
       expect(analysis.warnings).assertEqual(1);
       object.centerX = 300;
@@ -102,6 +123,71 @@ export default function productivityTest(): void {
       near(analyzePlan(fixture([])).space.free, 24);
     });
 
+    it('writesBomCRLFAndQuotesText', 0, () => {
+      const csv = inventoryCsv(analyzePlan(fixture([])).inventory);
+      expect(csv.charCodeAt(0)).assertEqual(65279);
+      expect(csv.split('\r\n').length).assertEqual(3);
+      expect(csvTextField('中,"\n文')).assertEqual('"中,""\n文"');
+      expect(csvTextField('  =2+3')).assertEqual('"\'  =2+3"');
+      expect(csv.includes('合计,,,,0,,0.00')).assertTrue();
+    });
+
+    it('trimsDuplicateSuffixWithoutSplittingSurrogate', 0, () => {
+      const name = duplicateName('a'.repeat(25) + '😀' + '末');
+      expect(name).assertEqual('a'.repeat(25) + '（副本）');
+      expect(duplicateName('样例')).assertEqual('样例（副本）');
+    });
+
+    it('renamesLatestPersistedPlanAndSkipsNoOpWrite', 0, async () => {
+      const storage = new FailingStorage();
+      const repository = new PlanRepository(storage);
+      const created = (await repository.createPlan('原方案', 'standard')).data as BoothPlan;
+      const draft = repository.loadPlan(created.id).data as BoothPlan;
+      draft.objects.push({ id: 'one', catalogId: 'chair', centerX: 50, centerY: 50, rotation: 90, zIndex: 2 });
+      const pending = repository.savePlan(draft);
+      const rename = repository.renamePlan(created.id, '  新名称  ');
+      expect((await pending).code).assertEqual('OK');
+      const updated = (await rename).data as BoothPlan;
+      expect(updated.id).assertEqual(created.id);
+      expect(updated.name).assertEqual('新名称');
+      expect(updated.createdAt).assertEqual(created.createdAt);
+      expect(updated.updatedAt > created.updatedAt).assertTrue();
+      expect(updated.objects[0].rotation).assertEqual(90);
+      expect((await repository.renamePlan(created.id, '新名称')).code).assertEqual('OK');
+      expect(storage.writes).assertEqual(3);
+      expect((await repository.renamePlan(created.id, '  ')).code).assertEqual('INVALID_ARGUMENT');
+      expect((await repository.renamePlan(created.id, '甲'.repeat(31))).code).assertEqual('INVALID_ARGUMENT');
+    });
+
+    it('keepsFailedWritesAtomicAndBuildsIndependentCopy', 0, async () => {
+      const storage = new FailingStorage();
+      const repository = new PlanRepository(storage);
+      const source = (await repository.createPlan('原方案', 'corner')).data as BoothPlan;
+      source.objects.push({ id: 'one', catalogId: 'chair', centerX: 50, centerY: 50, rotation: 90, zIndex: 2 });
+      expect((await repository.savePlan(source)).code).assertEqual('OK');
+      storage.fail = true;
+      expect((await repository.renamePlan(source.id, '改名')).code).assertEqual('PERSISTENCE_ERROR');
+      expect((await repository.duplicatePlan(source.id, '副本')).code).assertEqual('PERSISTENCE_ERROR');
+      expect(repository.listPlans().length).assertEqual(1);
+      expect(repository.listPlans()[0].name).assertEqual('原方案');
+      storage.fail = false;
+      const copy = (await repository.duplicatePlan(source.id, '副本')).data as BoothPlan;
+      expect(copy.id !== source.id).assertTrue();
+      expect(copy.templateId).assertEqual(source.templateId);
+      expect(copy.objects[0].id).assertEqual('one');
+      expect(copy.objects[0].rotation).assertEqual(90);
+      expect(copy.objects[0].zIndex).assertEqual(2);
+      copy.objects[0].centerX = 100;
+      expect((await repository.savePlan(copy)).code).assertEqual('OK');
+      const restored = new PlanRepository(storage);
+      expect((await restored.recoverStore()).code).assertEqual('OK');
+      expect((restored.loadPlan(source.id).data as BoothPlan).objects[0].centerX).assertEqual(50);
+      expect((restored.loadPlan(copy.id).data as BoothPlan).objects[0].centerX).assertEqual(100);
+      const deletion = repository.deletePlan(source.id, true);
+      const missing = repository.duplicatePlan(source.id, '副本');
+      expect((await deletion).code).assertEqual('OK');
+      expect((await missing).code).assertEqual('NOT_FOUND');
+    });
   });
 }
 
