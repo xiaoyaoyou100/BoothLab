@@ -18,17 +18,28 @@ import {
   TemplatePreviewGeometry,
   TemplateSideSegment
 } from './PlanThumbnail';
+import {
+  BOOTH_FLOOR,
+  BOOTH_WALL,
+  CANVAS_BACKGROUND,
+  ENTRY_EDGE,
+  ENTRY_FILL,
+  OPEN_EDGE,
+  SELECTION_COLOR
+} from '../CanvasVisualTheme';
 
 const COLOR_CARD: string = '#FFFFFF';
 const COLOR_SELECTED: string = '#E8F2EF';
-const COLOR_PAGE: string = '#FFFEF9';
-const COLOR_PRIMARY: string = '#247C72';
-const COLOR_ACCENT: string = '#FFB56B';
+const COLOR_PAGE: string = CANVAS_BACKGROUND;
+const COLOR_PRIMARY: string = SELECTION_COLOR;
 const COLOR_TEXT: string = '#263B41';
 const COLOR_MUTED: string = '#6B7C80';
 const COLOR_BORDER: string = '#E5EBE7';
-const COLOR_WALL: string = '#263B41';
-const COLOR_RESERVED_FILL: string = '#FFF0DF';
+const COLOR_WALL: string = BOOTH_WALL;
+const COLOR_OPEN: string = OPEN_EDGE;
+const COLOR_BOOTH_FLOOR: string = BOOTH_FLOOR;
+const COLOR_RESERVED_FILL: string = ENTRY_FILL;
+const COLOR_RESERVED_EDGE: string = ENTRY_EDGE;
 const PREVIEW_PADDING_VP: number = 7;
 
 function isFinitePositive(value: number): boolean {
@@ -185,7 +196,7 @@ export struct TemplateCard {
           Row()
             .width(11)
             .height(2)
-            .backgroundColor(COLOR_PRIMARY)
+            .backgroundColor(COLOR_OPEN)
           Text('开放')
             .fontSize(9)
             .fontColor(COLOR_MUTED)
@@ -194,7 +205,7 @@ export struct TemplateCard {
           Row()
             .width(11)
             .height(2)
-            .backgroundColor(COLOR_ACCENT)
+            .backgroundColor(COLOR_RESERVED_EDGE)
           Text('预留')
             .fontSize(9)
             .fontColor(COLOR_MUTED)
@@ -310,8 +321,8 @@ export struct TemplateCard {
 
     this.drawBooth();
     this.drawReservedAreas(geometry.reservedAreas);
-    this.drawSides(geometry.walls, COLOR_WALL, 2.5, false);
-    this.drawSides(geometry.openSides, COLOR_PRIMARY, 2, true);
+    this.drawSides(geometry.walls, COLOR_WALL, 3, false);
+    this.drawSides(geometry.openSides, COLOR_OPEN, 1.2, true);
   }
 
   private drawBooth(): void {
@@ -321,14 +332,10 @@ export struct TemplateCard {
     if (topLeft === null || bottomRight === null) {
       return;
     }
-    this.context.fillStyle = COLOR_CARD;
+    // Warm floor with no fake four-walled border; the real wall/open side
+    // segments define the boundary.
+    this.context.fillStyle = COLOR_BOOTH_FLOOR;
     this.context.fillRect(topLeft.x, topLeft.y,
-      bottomRight.x - topLeft.x, bottomRight.y - topLeft.y);
-    const noDash: number[] = [];
-    this.context.setLineDash(noDash);
-    this.context.strokeStyle = COLOR_BORDER;
-    this.context.lineWidth = 1;
-    this.context.strokeRect(topLeft.x, topLeft.y,
       bottomRight.x - topLeft.x, bottomRight.y - topLeft.y);
   }
 
@@ -340,20 +347,42 @@ export struct TemplateCard {
       }
       this.context.fillStyle = COLOR_RESERVED_FILL;
       this.context.fillRect(screen.x, screen.y, screen.width, screen.height);
-      const dashed: number[] = [3, 2];
-      this.context.setLineDash(dashed);
-      this.context.strokeStyle = COLOR_ACCENT;
+      this.context.strokeStyle = COLOR_RESERVED_EDGE;
       this.context.lineWidth = 1;
       this.context.strokeRect(screen.x, screen.y, screen.width, screen.height);
+      this.drawEntryArrow(screen, areas[i]);
     }
     const noDash: number[] = [];
     this.context.setLineDash(noDash);
   }
 
+  private drawEntryArrow(rect: Rect, world: Rect): void {
+    const size: number = Math.min(3, Math.min(rect.width, rect.height) * 0.22);
+    if (size < 1.4) {
+      return;
+    }
+    const cx: number = rect.x + rect.width / 2;
+    const cy: number = rect.y + rect.height / 2;
+    const right: boolean = this.template.openSides.indexOf('right') >= 0 &&
+      world.x + world.width === this.template.widthCm;
+    this.context.beginPath();
+    if (right) {
+      this.context.moveTo(cx + size, cy - size);
+      this.context.lineTo(cx - size, cy);
+      this.context.lineTo(cx + size, cy + size);
+    } else if (this.template.openSides.indexOf('bottom') >= 0 &&
+      world.y + world.height === this.template.heightCm) {
+      this.context.moveTo(cx - size, cy + size);
+      this.context.lineTo(cx, cy - size);
+      this.context.lineTo(cx + size, cy + size);
+    }
+    this.context.stroke();
+  }
+
   private drawSides(segments: TemplateSideSegment[], color: string,
     lineWidth: number, dashed: boolean): void {
     if (dashed) {
-      const dash: number[] = [4, 3];
+      const dash: number[] = [5, 4];
       this.context.setLineDash(dash);
     } else {
       const noDash: number[] = [];
@@ -408,7 +437,7 @@ export struct TemplateCard {
   }
 
   private drawCenteredMessage(message: string): void {
-    this.context.font = '11px sans-serif';
+    this.context.font = '11vp sans-serif';
     this.context.fillStyle = COLOR_TEXT;
     this.context.textAlign = 'center';
     this.context.textBaseline = 'middle';

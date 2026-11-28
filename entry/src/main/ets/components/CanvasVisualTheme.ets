@@ -1,0 +1,14 @@
+export const CANVAS_BACKGROUND: string = '#EAEDE8';
+export const BOOTH_FLOOR: string = '#FAF9F4';
+export const MINOR_GRID: string = '#DDE2DA';
+export const MAJOR_GRID: string = '#C5D0C8';
+export const BOOTH_WALL: string = '#35484E';
+export const OPEN_EDGE: string = '#81948D';
+export const SELECTION_COLOR: string = '#247C72';
+export const ENTRY_FILL: string = '#DCECE3';
+export const ENTRY_EDGE: string = '#538477';
+export const OBJECT_LABEL: string = '#53666C';
+export const SELECTED_LABEL: string = '#263B41';
+export const ENTRY_WARNING: string = '#C47A35';
+export const OVERLAP_WARNING: string = '#C65349';
+export const BOUNDS_ERROR: string = '#B91C1C';
