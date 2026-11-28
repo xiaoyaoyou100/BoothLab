@@ -2,8 +2,10 @@
 
 | 成员 | GitHub | 职责 |
 | --- | --- | --- |
-| 郑鑫越（A） | [xiaoyaoyou100](https://github.com/xiaoyaoyou100) | Canvas 编辑、几何与布局校验、撤销重做、视口、保存与恢复的界面集成、A-T 用例。 |
-| 贾云翔（B） | [jiayunxiang123](https://github.com/jiayunxiang123) | 展位模板、物件目录与十类视觉、方案管理、Preferences 与恢复、B-T 用例。 |
+| 郑鑫越（A） | [xiaoyaoyou100](https://github.com/xiaoyaoyou100) | Canvas 编辑、几何与布局校验、撤销重做、视口与横屏、空间分析与报告、PNG、最终集成、A-T 用例。 |
+| 贾云翔（B） | [jiayunxiang123](https://github.com/jiayunxiang123) | 展位模板、物件目录与十类视觉与共享渲染、方案库与管理、Preferences 与恢复、方案比较、物料与 CSV、B-T 用例。 |
+
+V1.5.1 定稿采用 Codex 辅助实现，并使用 OpenAI ImageGen 制作物件图。项目负责人完成产品验收，队长账号 xiaoyaoyou100 完成发布提交和 PR。贾云翔负责的模块通过队长账号集成，以下个人 Git 贡献记录对应此前的课程开发。部分 V1.1 早期视觉工作使用 DeepSeek 辅助。
 
 以下时间来自 Git 元数据（UTC+08:00）。Author 是提交中的作者，Committer 是创建该提交记录的身份。表中以代表路径标识变更，完整路径可由提交查看。
 

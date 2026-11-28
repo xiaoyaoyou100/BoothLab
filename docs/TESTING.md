@@ -1,5 +1,7 @@
 # 测试与验收
 
+V1.5.1 冻结验收的默认 Hypium 为 279/279，独立 Viewport 为 12/12，CompileArkTS 与 assembleHap 通过。以下保留较早的 UX03 课程验收及 SRS 追踪。[V1.5.1 定稿验收](../README.md#定稿验收)
+
 测试结果来自冻结提交 205faeaa60e07673e7fd04662f344f4e751a19e8 的归档。本轮公共材料复核沿用该结果。已验证的工具和构建目标见[运行指南](GETTING_STARTED.md)。
 
 | 验证入口 | 归档结果 | 验证边界 |
