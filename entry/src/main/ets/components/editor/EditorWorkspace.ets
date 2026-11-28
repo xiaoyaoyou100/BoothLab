@@ -40,26 +40,55 @@ import {
   worldToScreen
 } from '../../engine/GeometryEngine';
 import {
-  EditorViewState, createEditorView, zoomEditorView, panEditorView,
+  BOOTH_FLOOR,
+  BOOTH_WALL,
+  BOUNDS_ERROR,
+  CANVAS_BACKGROUND,
+  ENTRY_EDGE,
+  ENTRY_FILL,
+  ENTRY_WARNING,
+  MAJOR_GRID,
+  MINOR_GRID,
+  OBJECT_LABEL,
+  OPEN_EDGE,
+  OVERLAP_WARNING,
+  SELECTED_LABEL,
+  SELECTION_COLOR
+} from '../CanvasVisualTheme';
+import {
+  EditorViewState,
+  EditorViewBookmark,
+  bookmarkEditorView, createEditorView, zoomEditorView, panEditorView,
   focusEditorView, fitEditorView, VIEW_ZOOM_STEP, VIEW_ZOOM_MIN, VIEW_ZOOM_MAX
 } from './EditorViewTransform';
 import { drawObjectVisual } from '../catalog/ObjectVisuals';
+import { observeObjectImages } from '../catalog/ObjectImageLoader';
 import { ObjectCatalogPicker } from '../catalog/ObjectCatalogPicker';
+import { EditorBackAction, editorBackAction } from '../../application/EditorOrientationCoordinator';
+import { EditorBackHandler } from './EditorBackHandler';
 
-const COLOR_PAGE: string = '#F7F8F4';
-const COLOR_PRIMARY: string = '#247C72';
-const COLOR_ACCENT: string = '#FFB56B';
-const COLOR_TEXT: string = '#263B41';
-const COLOR_BORDER: string = '#E5EBE7';
-const COLOR_CANVAS: string = '#FFFEF9';
-const COLOR_BOOTH: string = '#FFFFFF';
-const COLOR_MUTED: string = '#6B7C80';
-const COLOR_GRID_MAJOR: string = '#D3E0DA';
-const COLOR_DANGER: string = '#B91C1C';
-const COLOR_WARNING: string = '#B45309';
+import { Studio } from '../StudioTheme';
 
-const GRID_STEP_CM: number = 10;
-const MAJOR_GRID_STEP_CM: number = 100;
+const COLOR_PAGE: string = Studio.page;
+const COLOR_PRIMARY: string = Studio.primary;
+const COLOR_TEXT: string = Studio.text;
+const COLOR_CANVAS: string = CANVAS_BACKGROUND;
+const COLOR_MUTED: string = Studio.muted;
+const COLOR_DANGER: string = Studio.danger;
+const COLOR_WARNING: string = Studio.warning;
+
+export const GRID_MINOR_STEP_CM: number = 50;
+export const GRID_MAJOR_STEP_CM: number = 100;
+export const GRID_MIN_SPACING_VP: number = 8;
+export const WALL_LINE_WIDTH_VP: number = 3;
+export const OPEN_LINE_WIDTH_VP: number = 1.2;
+export const SELECTION_LINE_WIDTH_VP: number = 1.8;
+export const ISSUE_LINE_WIDTH_VP: number = 1.7;
+export const NORMAL_LABEL_FONT_VP: number = 10;
+export const SELECTED_LABEL_FONT_VP: number = 12;
+const LABEL_GAP_VP: number = 5;
+
+const OPEN_SIDE_DASH: number[] = [5, 4];
 
 function lengthToVp(value: Length): number {
   if (typeof value === 'number') {
@@ -375,6 +404,94 @@ export function isPickerDisabled(locked: boolean, dragging: boolean): boolean {
   return locked || dragging;
 }
 
+// ------------------------------------------------------------------
+// CV-01-A visual-contract helpers (pure, unit-testable)
+// ------------------------------------------------------------------
+
+/** Grid lines are suppressed once their world spacing drops below 8 vp. */
+export function isGridVisible(stepCm: number, scale: number): boolean {
+  return Number.isFinite(stepCm) && Number.isFinite(scale) &&
+    stepCm > 0 && scale > 0 && stepCm * scale >= GRID_MIN_SPACING_VP;
+}
+
+/** ArkUI Canvas measureText returns vp on the default vp context. */
+export function canvasLabelFont(selected: boolean): string {
+  return selected ? 'bold ' + SELECTED_LABEL_FONT_VP + 'vp sans-serif' :
+    NORMAL_LABEL_FONT_VP + 'vp sans-serif';
+}
+
+
+const DRAW_OVERLAP: number = 1;
+const DRAW_ENTRY: number = 2;
+const DRAW_ERROR: number = 4;
+
+interface CanvasObjectFrame {
+  id: string;
+  catalogId: string;
+  rect: Rect;
+  committed: Rect;
+  issue: number;
+  preview: boolean;
+}
+
+
+export function collectCanvasIssues(issues: LayoutIssue[]): Map<string, number> {
+  const result: Map<string, number> = new Map<string, number>();
+  for (const issue of issues) {
+    const flag: number = issue.code === 'OVERLAP' ? DRAW_OVERLAP :
+      (issue.code === 'ENTRY_OCCUPIED' ? DRAW_ENTRY : (issue.severity === 'error' ? DRAW_ERROR : 0));
+    if (flag !== 0) {
+      for (const id of issue.objectIds) {
+        result.set(id, (result.get(id) ?? 0) | flag);
+      }
+    }
+  }
+  return result;
+}
+
+function rectIntersects(a: Rect, b: Rect): boolean {
+  return a.x < b.x + b.width && a.x + a.width > b.x &&
+    a.y < b.y + b.height && a.y + a.height > b.y;
+}
+
+function paddedRect(rect: Rect, padding: number): Rect {
+  return { x: rect.x - padding, y: rect.y - padding,
+    width: rect.width + padding * 2, height: rect.height + padding * 2 };
+}
+
+export function resolveCanvasLabel(rect: Rect, width: number, height: number,
+  bounds: Rect, avoid: Rect[], allowCornerFallback: boolean): Rect | null {
+  if (!(width > 0) || !(height > 0) || !Number.isFinite(width) || !Number.isFinite(height)) {
+    return null;
+  }
+  const gap: number = LABEL_GAP_VP;
+  const cx: number = rect.x + (rect.width - width) / 2;
+  const cy: number = rect.y + (rect.height - height) / 2;
+  const positions: Point[] = [
+    { x: cx, y: rect.y - height - gap },
+    { x: cx, y: rect.y + rect.height + gap },
+    { x: rect.x + rect.width + gap, y: cy },
+    { x: rect.x - width - gap, y: cy }
+  ];
+  const right: number = bounds.x + bounds.width;
+  const bottom: number = bounds.y + bounds.height;
+  if (allowCornerFallback) {
+    positions.push(
+      { x: bounds.x + gap, y: bounds.y + gap }, { x: right - width - gap, y: bounds.y + gap },
+      { x: bounds.x + gap, y: bottom - height - gap }, { x: right - width - gap, y: bottom - height - gap });
+  }
+  for (let i = 0; i < positions.length; i++) {
+    const pos: Point = positions[i];
+    const box: Rect = { x: pos.x, y: pos.y, width: width, height: height };
+    if (box.x >= bounds.x + 1 && box.y >= bounds.y + 1 &&
+      box.x + width <= right - 1 && box.y + height <= bottom - 1 &&
+      !avoid.some((other: Rect): boolean => rectIntersects(box, other))) {
+      return box;
+    }
+  }
+  return null;
+}
+
 /** Truthful outcome of one picker selection attempt. */
 export interface CatalogAddAttempt {
   code: OperationCode;
@@ -465,13 +582,34 @@ function findTouch(touches: TouchObject[], id: number): TouchObject | null {
   return null;
 }
 
-function hasSide(sides: Side[], side: Side): boolean {
-  for (let i = 0; i < sides.length; i++) {
-    if (sides[i] === side) {
-      return true;
-    }
+@Component
+struct WorkspaceTool {
+  @Prop label: string = '';
+  @Prop elementId: string = '';
+  @Prop available: boolean = true;
+  @Prop active: boolean = false;
+  @Prop buttonWidth: Length = 44;
+  @Prop danger: boolean = false;
+  @Prop description: string = '';
+  action: () => void = () => {};
+
+  build() {
+    Button(this.label)
+      .id(this.elementId)
+      .type(ButtonType.Normal)
+      .height(Studio.control)
+      .width(this.buttonWidth)
+      .padding(0)
+      .borderRadius(Studio.corner)
+      .fontSize(12)
+      .fontWeight(FontWeight.Medium)
+      .backgroundColor(this.danger ? Studio.dangerTint : this.active ? COLOR_PRIMARY : Studio.tint)
+      .fontColor(this.danger ? COLOR_DANGER : this.active ? Studio.surface : Studio.brandInk)
+      .enabled(this.available)
+      .opacity(this.available ? 1 : Studio.disabled)
+      .accessibilityText(this.description || this.label)
+      .onClick(() => { this.action(); })
   }
-  return false;
 }
 
 @Component
@@ -483,8 +621,15 @@ export struct EditorWorkspace {
   /** Set by the shell while it waits for the final save before leaving. */
   @Prop closing: boolean = false;
   @Prop message: string = '';
+  @Prop @Watch('onLandscapeChanged') landscape: boolean = false;
+  @Prop @Watch('onDirectionPendingChanged') orientationPending: boolean = false;
+  @Prop directionMessage: string = '';
+  @Prop windowWidth: number = 0;
+  backHandler: EditorBackHandler = new EditorBackHandler();
+  onOrientationRequest: (landscape: boolean) => boolean = () => false;
   onChanged: (plan: BoothPlan) => void = () => {};
   onSave: () => void = () => {};
+  onResults: () => void = () => {};
   onBack: () => void = () => {};
 
   private controller: EditorController = new EditorController('standard');
@@ -493,6 +638,10 @@ export struct EditorWorkspace {
   private viewport: Viewport | null = null;
   private viewState: EditorViewState | null = null;
   private panLast: Point | null = null;
+  private portraitView: EditorViewBookmark | null = null;
+  private transitionView: EditorViewBookmark | null = null;
+  private laidOutLandscape: boolean = false;
+  @State viewMenuVisible: boolean = false;
   @State panMode: boolean = false;
   @State viewZoom: number = 1;
   @State viewAvailable: boolean = false;
@@ -502,6 +651,7 @@ export struct EditorWorkspace {
   private touchStartedDrag: boolean = false;
   private dragMoved: boolean = false;
   private canvasReady: boolean = false;
+  private stopObservingImages: () => void = () => {};
   private changeNotifier: EditorChangeNotifier = new EditorChangeNotifier();
 
   private catalogItems: CatalogItem[] = listCatalogItems();
@@ -530,6 +680,7 @@ export struct EditorWorkspace {
   @State selectionDetailsExpanded: boolean = false;
 
   aboutToAppear(): void {
+    this.backHandler.attach(() => this.handleWorkspaceBack());
     // The formal plan replaces the M1 demo seed entirely. A rejected import
     // leaves the editor disabled with an explicit error and never shows demo
     // content as if it were the user's plan.
@@ -544,7 +695,13 @@ export struct EditorWorkspace {
     this.changeNotifier.reset(this.controller.getChangeRevision());
     this.planNameTitle = imported.data.name;
     this.editorReady = true;
+    this.stopObservingImages = observeObjectImages(this.getUIContext(), () => this.drawCanvas());
     this.refreshUi();
+  }
+
+  aboutToDisappear(): void {
+    this.backHandler.detach();
+    this.stopObservingImages();
   }
 
   build() {
@@ -553,24 +710,31 @@ export struct EditorWorkspace {
       // externally owned save/closing state. Back and save stay in this fixed
       // header, so they remain reachable without scrolling the editor body.
       Row({ space: 8 }) {
-        Button('返回')
-          .id('back-library')
+        Button(this.landscape ? '‹ 退出横屏' : '‹ 返回')
+          .id(this.landscape ? 'exit-landscape' : 'back-library')
           .type(ButtonType.Normal)
-          .backgroundColor('#DDE5E0')
+          .backgroundColor(Studio.tint)
           .fontColor(COLOR_TEXT)
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
-          .height(44)
+          .height(Studio.control)
           .borderRadius(12)
-          .width(60)
-          .enabled(canBackAction(this.closing))
-          .opacity(canBackAction(this.closing) ? 1 : 0.45)
-          .accessibilityText('返回展位方案库')
+          .width(this.landscape ? 86 : 56)
+          .padding(0)
+          .enabled(canBackAction(this.closing) && !this.orientationPending &&
+            (!this.landscape || !this.directionSaveBusy()))
+          .accessibilityText(this.landscape ? '退出横屏并继续编辑' : '返回展位方案库')
           .onClick(() => {
             this.handleBackClick();
           })
 
-        Column({ space: 2 }) {
+        Image($r('app.media.startIcon'))
+          .width(26)
+          .height(26)
+          .draggable(false)
+          .accessibilityLevel('no')
+
+        Column({ space: 3 }) {
           Text(this.planNameTitle.length > 0 ? this.planNameTitle : '展位方案')
             .id('editor-plan-name')
             .fontSize(16)
@@ -582,7 +746,7 @@ export struct EditorWorkspace {
             .accessibilityText('当前展位方案：' + this.planNameTitle)
           Text(this.saveLabelNow())
             .id('save-status')
-            .fontSize(10)
+            .fontSize(11)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.saveStateColor())
             .backgroundColor(this.saveStateBackground())
@@ -594,16 +758,34 @@ export struct EditorWorkspace {
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
 
+        if (this.landscape) {
+          this.landscapeToolbar()
+        } else if (this.editorReady) {
+          WorkspaceTool({
+            label: '横屏', elementId: 'enter-landscape', buttonWidth: 58,
+            description: '进入横屏工作台',
+            available: !this.isLocked() && !this.directionSaveBusy(),
+            action: () => this.requestDirection(true)
+          })
+        }
+
+        WorkspaceTool({
+          label: '成果', elementId: 'pd-editor-results', buttonWidth: 48,
+          description: '查看当前布局的设计成果',
+          available: this.editorReady && !this.isLocked(),
+          action: this.onResults
+        })
+
         Button(this.saveButtonLabelNow())
           .id('save-plan')
           .type(ButtonType.Normal)
           .backgroundColor(COLOR_PRIMARY)
-          .fontColor('#FFFFFF')
+          .fontColor(Studio.surface)
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
-          .height(44)
+          .height(Studio.control)
           .borderRadius(12)
-          .width(64)
+          .width(68)
           .enabled(this.canPressSave())
           .opacity(this.canPressSave() ? 1 : 0.45)
           .accessibilityText('保存当前展位方案')
@@ -612,9 +794,20 @@ export struct EditorWorkspace {
           })
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-      .backgroundColor('#FFFFFF')
+      .padding(this.landscape ? { left: 10, right: 10, top: 4, bottom: 4 } :
+        { left: 12, right: 12, top: 6, bottom: 6 })
+      .backgroundColor(Studio.surface)
       .alignItems(VerticalAlign.Center)
+      .border({ width: { bottom: 1 }, color: Studio.line })
+
+      if (this.orientationPending || this.directionMessage.length > 0) {
+        Text(this.orientationPending ? '正在切换窗口方向…' : this.directionMessage)
+          .id('orientation-status')
+          .fontSize(11)
+          .fontColor(this.orientationPending ? COLOR_PRIMARY : COLOR_WARNING)
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 3, bottom: 3 })
+      }
 
       if (this.closing && this.saveState !== 'SaveError') {
         Row({ space: 6 }) {
@@ -631,7 +824,7 @@ export struct EditorWorkspace {
         .id('closing-state')
         .width('100%')
         .padding({ left: 18, right: 18, top: 4, bottom: 4 })
-        .backgroundColor('#E8F2EF')
+        .backgroundColor(Studio.tint)
         .accessibilityText('正在保存并返回，请稍候')
       }
 
@@ -649,7 +842,7 @@ export struct EditorWorkspace {
             .textAlign(TextAlign.Center)
           Text('请返回方案库并重新打开该方案。')
             .fontSize(12)
-            .fontColor('#617477')
+            .fontColor(Studio.muted)
             .textAlign(TextAlign.Center)
         }
         .width('100%')
@@ -657,477 +850,543 @@ export struct EditorWorkspace {
         .padding(24)
         .justifyContent(FlexAlign.Center)
       } else {
-        // A02 object library entry. The B picker opens in a bounded bottom
-        // sheet so the weighted Canvas, bounded issues list, toolbars and
-        // save/back controls keep their usable sizes near 390vp. Only the
-        // picker's own list scrolls, so there is no nested page/list scroll
-        // conflict, and opening/closing the sheet never resizes or commits the
-        // drag preview.
-        Row({ space: 8 }) {
-          Column({ space: 2 }) {
-            Row({ space: 6 }) {
-              Text('物件库')
-                .id('object-catalog')
-                .fontSize(13)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(COLOR_TEXT)
-                .maxLines(1)
-                .accessibilityText('物件库')
-              Text(this.templateSummary)
-                .fontSize(11)
-                .fontColor('#617477')
-                .layoutWeight(1)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-              Text(formatObjectCount(this.objectCount))
-                .id('object-count')
-                .fontSize(11)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(COLOR_PRIMARY)
-                .maxLines(1)
-                .accessibilityText('当前物件数量：' + this.objectCount.toString() + ' 件')
-            }
-            .width('100%')
-            Text(this.catalogSummaryText())
-              .id('catalog-summary')
-              .fontSize(11)
-              .fontColor('#617477')
-              .width('100%')
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1)
-
-          Button((this.panMode ? '平移 ' : '视图 ') + Math.round(this.viewZoom * 100).toString() + '%')
-            .id('view-tools')
-            .type(ButtonType.Normal)
-            .width(98)
-            .height(44)
-            .padding(0)
-            .fontSize(12)
-            .borderRadius(12)
-            .backgroundColor(this.panMode ? COLOR_PRIMARY : '#DDE5E0')
-            .fontColor(this.panMode ? '#FFFFFF' : COLOR_TEXT)
-            .enabled(this.canChangeView())
-            .accessibilityText((this.panMode ? '平移模式' : '编辑模式') + '，打开视图工具')
-            .bindMenu(this.viewMenuBuilder())
-
-          Button(this.pickerVisible ? '收起物件库' : '添加物件')
-            .id('add-object')
-            .type(ButtonType.Normal)
-            .backgroundColor(COLOR_PRIMARY)
-            .fontColor('#FFFFFF')
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .height(44)
-            .borderRadius(12)
-            .width(104)
-            .enabled(this.canOpenPickerNow())
-            .opacity(this.canOpenPickerNow() ? 1 : 0.45)
-            .accessibilityText('打开物件库，点选一个物件添加到展位')
-            .onClick(() => {
-              this.handlePickerToggle();
-            })
+        if (!this.landscape) {
+          this.portraitTools()
         }
-        .width('100%')
-        .padding({ left: 16, right: 16, top: 4, bottom: 4 })
-        .bindSheet($$this.pickerVisible, this.pickerSheetBuilder(), {
-          height: 560,
-          showClose: true,
-          dragBar: true,
-          backgroundColor: COLOR_PAGE,
-          onDisappear: () => {
-            this.pickerVisible = false;
-          }
-        })
 
-        // The canvas keeps a real weighted area (never an overlay), with a
-        // generous minimum so the 600x400 cm booth remains readable near 390vp.
-        Canvas(this.context)
-          .id('editor-canvas')
-          .width('100%')
-          .layoutWeight(1)
-          .constraintSize({ minHeight: 200 })
-          .backgroundColor(COLOR_CANVAS)
-          .borderRadius(12)
-          .enabled(!this.isLocked())
-          .accessibilityText('展位编辑画布：' + this.templateSummary +
-            (this.panMode ? '；平移模式：单指移动视野' : '；编辑模式：点按物件可选择或拖动') +
-            '；入口与预留区提醒为教学提示')
-          .onReady(() => {
-            this.handleReady();
-          })
-          .onAreaChange((_oldValue: Area, newValue: Area) => {
-            this.handleAreaChange(newValue);
-          })
-          .onTouch((event: TouchEvent) => {
-            this.handleTouch(event);
-          })
-
-        Column() {
+        Row() {
           Column() {
-            Row({ space: 8 }) {
-              Column({ space: 2 }) {
-                Text(this.hasSelection && this.selectedName.length > 0 ? this.selectedName : '未选中物件')
-                  .id('selection-title')
-                  .accessibilityText(this.hasSelection ? '所选物件：' + this.selectedName : '未选中物件')
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(COLOR_TEXT)
-                  .width('100%')
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                Row({ space: 6 }) {
-                  if (this.hasSelection) {
-                    Text(formatRotationText(this.selectedRotationDeg))
-                      .id('selected-rotation')
-                      .fontSize(10)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(COLOR_PRIMARY)
-                      .backgroundColor('#E8F2EF')
-                      .borderRadius(5)
-                      .padding({ left: 6, right: 6, top: 1, bottom: 1 })
-                      .maxLines(1)
-                    if (this.selectedIssueSeverity.length > 0) {
-                      Text(this.selectedIssueSeverity === 'error' ? '布局错误' : '布局提醒')
-                        .id('selected-issue')
-                        .fontSize(9)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(this.selectedIssueSeverity === 'error' ? COLOR_DANGER : COLOR_WARNING)
-                        .backgroundColor(this.selectedIssueSeverity === 'error' ? '#FADCDC' : '#FFE8C7')
-                        .borderRadius(5)
-                        .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                        .maxLines(1)
-                    }
-                  } else {
-                    Text('选择物件后可旋转、回中或删除；拖动可调整位置')
-                      .fontSize(10)
-                      .fontColor('#617477')
-                      .width('100%')
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  }
-                }
-                .width('100%')
-                .alignItems(VerticalAlign.Center)
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-
-              if (this.hasSelection) {
-                Button('旋转')
-                  .id('rotate-object')
-                  .type(ButtonType.Normal)
-                  .backgroundColor(COLOR_PRIMARY)
-                  .fontColor('#FFFFFF')
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Medium)
-                  .width(52)
-                  .height(44)
-                  .borderRadius(12)
-                  .padding(0)
-                  .enabled(this.canRotateNow())
-                  .opacity(this.canRotateNow() ? 1 : 0.45)
-                  .accessibilityText('将选中的物件顺时针旋转九十度')
-                  .onClick(() => {
-                    this.handleRotateClick();
-                  })
-                Button('回中')
-                  .id('center-object')
-                  .type(ButtonType.Normal)
-                  .backgroundColor('#DDE5E0')
-                  .fontColor(COLOR_TEXT)
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Medium)
-                  .width(52)
-                  .height(44)
-                  .borderRadius(12)
-                  .padding(0)
-                  .enabled(this.canCenterNow())
-                  .opacity(this.canCenterNow() ? 1 : 0.45)
-                  .accessibilityText('将选中的物件移动到展位中心')
-                  .onClick(() => {
-                    this.handleCenterClick();
-                  })
-                Button('删除')
-                  .id('delete-object')
-                  .type(ButtonType.Normal)
-                  .backgroundColor('#FFFFFF')
-                  .fontColor(COLOR_DANGER)
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Medium)
-                  .width(44)
-                  .height(44)
-                  .borderRadius(12)
-                  .padding(0)
-                  .border({ width: 1, color: COLOR_DANGER })
-                  .enabled(this.canDeleteNow())
-                  .opacity(this.canDeleteNow() ? 1 : 0.45)
-                  .accessibilityText('删除选中的物件')
-                  .onClick(() => {
-                    this.handleDeleteClick();
-                  })
-              }
-
-              Button(this.selectionDetailsExpanded ? '收起' : (this.hasSelection ? '详情' : '说明'))
-                .id('selection-details-toggle')
-                .type(ButtonType.Normal)
-                .width(44)
-                .height(44)
-                .fontSize(11)
-                .padding(0)
-                .fontColor(COLOR_PRIMARY)
-                .backgroundColor('#E8F2EF')
-                .borderRadius(12)
-                .enabled(!this.dragging)
-                .accessibilityText(this.selectionDetailsExpanded ?
-                  (this.hasSelection ? '收起所选物件详情' : '收起选择与拖动说明') :
-                  (this.hasSelection ? '展开所选物件详情' : '查看选择与拖动说明'))
-                .onClick(() => {
-                  if (this.dragging) {
-                    return;
-                  }
-                  this.selectionDetailsExpanded = !this.selectionDetailsExpanded;
-                  this.layoutDetailsExpanded = false;
-                })
-            }
-            .width('100%')
-            .height(44)
-            .id('editor-context-slot')
-            .padding({ left: 8, right: 8 })
-            .backgroundColor('#FFFFFF')
-            .borderRadius(12)
-            .alignItems(VerticalAlign.Center)
-
-            if (this.selectionDetailsExpanded) {
-              Scroll() {
-                Column({ space: 4 }) {
-                  if (this.hasSelection) {
-                    Text(this.committedSummary)
-                      .id('selected-summary')
-                      .fontSize(11)
-                      .fontColor(COLOR_TEXT)
-                      .width('100%')
-                      .accessibilityText('所选物件：' + this.committedSummary)
-                    if (this.selectedFootprintText.length > 0) {
-                      Text(this.selectedFootprintText)
-                        .id('selected-footprint')
-                        .fontSize(11)
-                        .fontColor('#617477')
-                        .width('100%')
-                    }
-                  } else {
-                    Text('选中物件后可在这里查看摘要与占位信息；拖动过程中会在下方反馈区显示实时位置。')
-                      .fontSize(11)
-                      .fontColor('#617477')
-                      .width('100%')
-                  }
-                }
-                .width('100%')
-                .alignItems(HorizontalAlign.Start)
-              }
-              .width('100%')
-              .height(72)
-              .scrollBar(BarState.Auto)
+            this.editorCanvas()
+            if (this.landscape) {
+              this.editorFeedback()
             }
           }
-          .width('100%')
-          .padding({ left: 16, right: 16, top: 4, bottom: 4 })
-
-          Row({ space: 8 }) {
-            Button('撤销')
-              .id('undo')
-              .type(ButtonType.Normal)
-              .backgroundColor('#DDE5E0')
-              .fontColor(COLOR_TEXT)
-              .fontSize(14)
-              .fontWeight(FontWeight.Medium)
-              .width(64)
-              .height(44)
-              .borderRadius(12)
-              .enabled(this.canUndoNow())
-              .opacity(this.canUndoNow() ? 1 : 0.45)
-              .accessibilityText('撤销上一步有效编辑')
-              .onClick(() => {
-                this.handleUndoClick();
-              })
-            Button('重做')
-              .id('redo')
-              .type(ButtonType.Normal)
-              .backgroundColor('#DDE5E0')
-              .fontColor(COLOR_TEXT)
-              .fontSize(14)
-              .fontWeight(FontWeight.Medium)
-              .width(64)
-              .height(44)
-              .borderRadius(12)
-              .enabled(this.canRedoNow())
-              .opacity(this.canRedoNow() ? 1 : 0.45)
-              .accessibilityText('重做已撤销的编辑')
-              .onClick(() => {
-                this.handleRedoClick();
-              })
-            Button({ type: ButtonType.Normal }) {
-              Column({ space: 2 }) {
-                Text(formatLayoutIssueSummary(this.layoutIssues.length) +
-                  (this.layoutDetailsExpanded ? ' · 收起' : ' · 展开'))
-                  .id('layout-issues-title')
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.layoutIssues.some((issue: LayoutIssue): boolean => issue.severity === 'error') ?
-                    COLOR_DANGER : (this.layoutIssues.length === 0 ? COLOR_PRIMARY : COLOR_WARNING))
-                  .width('100%')
-                  .maxLines(1)
-                Text('错误' + this.layoutIssues.filter((issue: LayoutIssue): boolean => issue.severity === 'error').length + '/提醒' + this.layoutIssues.filter((issue: LayoutIssue): boolean => issue.severity === 'warning').length)
-                  .fontSize(10)
-                  .fontColor('#617477')
-                  .width('100%')
-                  .maxLines(1)
-              }
-              .width('100%')
-              .alignItems(HorizontalAlign.Start)
-            }
-            .id('layout-details-toggle')
-            .height(44)
-            .layoutWeight(1)
-            .backgroundColor('#FFFFFF')
-            .border({ width: 1, color: '#DDE5E0' })
-            .borderRadius(12)
-            .padding({ left: 12, right: 12 })
-            .enabled(!this.dragging)
-            .accessibilityText(this.layoutDetailsExpanded ?
-              '收起全部布局提醒与教学说明' : '展开全部布局提醒与教学说明')
-            .onClick(() => {
-              if (this.dragging) {
-                return;
-              }
-              this.layoutDetailsExpanded = !this.layoutDetailsExpanded;
-              this.selectionDetailsExpanded = false;
-            })
+          .height('100%')
+          .layoutWeight(1)
+          if (this.landscape) {
+            this.landscapePanel()
           }
-          .width('100%')
-          .height(50)
-          .id('editor-history-toolbar')
-          .padding({ left: 16, right: 16, top: 4, bottom: 2 })
-          .alignItems(VerticalAlign.Center)
-
-          if (this.layoutDetailsExpanded) {
-            Scroll() {
-              Column({ space: 6 }) {
-                Text('教学提示：入口/预留区提醒仅用于布局练习，不构成消防或安全合规结论。')
-                  .id('issue-teaching-note')
-                  .fontSize(11)
-                  .fontColor('#617477')
-                  .width('100%')
-                  .accessibilityText('教学提示：入口和预留区提醒仅用于布局练习，不构成消防或安全合规结论')
-                Text('点按提醒定位物件；滚动查看全部')
-                  .fontSize(11)
-                  .fontColor('#617477')
-                  .width('100%')
-                if (this.layoutIssues.length > 0) {
-                  ForEach(this.layoutIssues, (issue: LayoutIssue, index: number) => {
-                    Row({ space: 6 }) {
-                      Text(formatIssueSeverityLabel(issue.severity))
-                        .fontSize(9)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(issue.severity === 'error' ? COLOR_DANGER : COLOR_WARNING)
-                        .backgroundColor(issue.severity === 'error' ? '#FADCDC' : '#FFE8C7')
-                        .borderRadius(4)
-                        .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                        .width(32)
-                        .textAlign(TextAlign.Center)
-                        .maxLines(1)
-                      Column({ space: 2 }) {
-                        Text(formatIssueTypeLabel(issue.code) + ' · ' +
-                          formatIssueIdsLabel(issue.objectIds))
-                          .fontSize(11)
-                          .fontWeight(FontWeight.Medium)
-                          .fontColor(COLOR_TEXT)
-                          .width('100%')
-                        Text(issue.message)
-                          .fontSize(11)
-                          .fontColor('#617477')
-                          .width('100%')
-                      }
-                      .layoutWeight(1)
-                      .alignItems(HorizontalAlign.Start)
-                    }
-                    .id(this.issueElementId(issue, index))
-                    .width('100%')
-                    .constraintSize({ minHeight: 44 })
-                    .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-                    .backgroundColor(issue.severity === 'error' ? '#FDECEC' : '#FFF7ED')
-                    .borderRadius(6)
-                    .onClick(() => {
-                      this.handleIssueClick(issue);
-                    })
-                    .accessibilityText(formatIssueSeverityLabel(issue.severity) + '：' +
-                      formatIssueTypeLabel(issue.code) + '。' + issue.message +
-                      ' 相关物件：' + formatIssueIdsLabel(issue.objectIds))
-                  }, (issue: LayoutIssue, index: number) => this.issueElementId(issue, index))
-                } else {
-                  Text('没有布局提醒')
-                    .fontSize(11)
-                    .fontColor('#617477')
-                    .width('100%')
-                    .padding({ top: 4, bottom: 4 })
-                }
-              }
-              .width('100%')
-              .alignItems(HorizontalAlign.Start)
-              .padding({ left: 16, right: 16, top: 6, bottom: 4 })
-            }
-            .width('100%')
-            .height(128)
-            .scrollBar(BarState.Auto)
-          }
-
-
         }
         .width('100%')
+        .layoutWeight(1)
+        .constraintSize({ minHeight: 200 })
+        .padding(this.landscape ? { left: 8, right: 8, top: 4, bottom: 4 } : {})
+
+        if (!this.landscape) {
+          this.portraitDetails()
+        }
       }
 
-      Scroll() {
-        Column({ space: 2 }) {
-          if (this.dragging) {
-            Text(this.previewSummary)
-              .id('preview-summary')
-              .fontSize(11)
-              .fontColor('#617477')
-              .width('100%')
-              .accessibilityText('拖动预览：' + this.previewSummary)
-          }
-          if (this.message.length > 0) {
-            Text(this.message)
-              .id('editor-message')
-              .accessibilityText('编辑状态：' + this.message)
-              .fontSize(12)
-              .fontColor(COLOR_DANGER)
-              .backgroundColor('#FDECEC')
-              .borderRadius(4)
-              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-              .width('100%')
-          }
-          Text(this.statusText)
-            .id('editor-state')
-            .fontSize(11)
-            .fontColor(COLOR_TEXT)
-            .width('100%')
-            .accessibilityText('操作状态：' + this.statusText)
-        }
-        .width('100%')
-        .alignItems(HorizontalAlign.Start)
-        .padding({ left: 16, right: 16, top: 4, bottom: 4 })
+      if (!this.landscape) {
+        this.editorFeedback()
       }
-      .width('100%')
-      .height(52)
-      .id('editor-feedback')
-      .scrollBar(BarState.Auto)
     }
     .width('100%')
     .height('100%')
     .backgroundColor(COLOR_PAGE)
+    .bindSheet($$this.pickerVisible, this.pickerSheetBuilder(), {
+      height: this.landscape ? SheetSize.LARGE : 560,
+      showClose: true,
+      dragBar: true,
+      backgroundColor: COLOR_PAGE,
+      onDisappear: () => { this.pickerVisible = false; }
+    })
+  }
+
+  @Builder
+  private portraitTools() {
+    Row({ space: 8 }) {
+      Column({ space: 2 }) {
+        Text(this.templateSummary)
+          .id('object-catalog')
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Studio.text)
+          .width('100%')
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .accessibilityText('当前模板：' + this.templateSummary)
+        Row({ space: 4 }) {
+          Text(formatObjectCount(this.objectCount))
+            .id('object-count')
+            .fontSize(11)
+            .fontColor(Studio.primary)
+            .accessibilityText('当前物件数量：' + this.objectCount.toString() + ' 件')
+          Text('· ' + this.catalogSummaryText())
+            .id('catalog-summary')
+            .fontSize(11)
+            .fontColor(Studio.muted)
+            .layoutWeight(1)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .width('100%')
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+
+      Button((this.panMode ? '平移 ' : '视图 ') + Math.round(this.viewZoom * 100).toString() + '%',
+        { type: ButtonType.Normal })
+        .id('view-tools')
+        .width(84)
+        .height(Studio.control)
+        .padding(0)
+        .fontSize(12)
+        .borderRadius(Studio.corner)
+        .backgroundColor(this.panMode ? Studio.primary : Studio.tint)
+        .fontColor(this.panMode ? Studio.surface : Studio.brandInk)
+        .enabled(this.canChangeView())
+        .accessibilityText((this.panMode ? '平移模式' : '编辑模式') + '，打开视图工具')
+        .onClick(() => { this.viewMenuVisible = true; })
+        .bindMenu(this.viewMenuVisible, this.viewMenuBuilder(), {
+          onDisappear: () => { this.viewMenuVisible = false; }
+        })
+
+      WorkspaceTool({
+        label: '＋ 添加物件', elementId: 'add-object', buttonWidth: 94, active: true,
+        available: this.canOpenPickerNow(), description: '打开物件库，点选一个物件添加到展位',
+        action: () => this.handlePickerToggle()
+      })
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12, top: 4, bottom: 4 })
+  }
+
+  @Builder
+  private editorCanvas() {
+    Canvas(this.context)
+      .id('editor-canvas')
+      .width('100%')
+      .layoutWeight(1)
+      .backgroundColor(COLOR_CANVAS)
+      .borderRadius(12)
+      .enabled(!this.isLocked())
+      .accessibilityText('展位编辑画布：' + this.templateSummary +
+        (this.panMode ? '；平移模式：单指移动视野' : '；编辑模式：点按物件可选择或拖动') +
+        '；入口与预留区提醒为教学提示')
+      .onReady(() => {
+        this.handleReady();
+      })
+      .onAreaChange((_oldValue: Area, newValue: Area) => {
+        this.handleAreaChange(newValue);
+      })
+      .onTouch((event: TouchEvent) => {
+        this.handleTouch(event);
+      })
+  }
+
+  @Builder
+  private portraitDetails() {
+    Column({ space: 4 }) {
+      Column({ space: 4 }) {
+        Row({ space: 4 }) {
+          Column({ space: 2 }) {
+            Text(this.hasSelection ? this.selectedName : '未选中物件')
+              .id('selection-title')
+              .fontSize(14)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Studio.brandInk)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .accessibilityText(this.hasSelection ? '所选物件：' + this.selectedName : '未选中物件')
+            if (this.hasSelection) {
+              Row({ space: 4 }) {
+                Text(formatRotationText(this.selectedRotationDeg))
+                  .id('selected-rotation')
+                  .fontSize(11)
+                  .fontColor(Studio.muted)
+                  .maxLines(1)
+                if (this.selectedIssueSeverity.length > 0) {
+                  Text(this.selectedIssueSeverity === 'error' ? '布局错误' : '布局提醒')
+                    .id('selected-issue')
+                    .fontSize(10)
+                    .fontColor(this.selectedIssueSeverity === 'error' ? Studio.danger : Studio.warning)
+                    .maxLines(1)
+                }
+              }
+            } else {
+              Text('点按选中，拖动调整位置')
+                .fontSize(11)
+                .fontColor(Studio.muted)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+          if (this.hasSelection) {
+            WorkspaceTool({
+              label: '旋转', elementId: 'rotate-object', available: this.canRotateNow(),
+              description: '将选中的物件顺时针旋转九十度', action: () => this.handleRotateClick()
+            })
+            WorkspaceTool({
+              label: '聚焦', elementId: 'focus-object', available: this.canChangeView(),
+              description: '放大并聚焦所选物件', action: () => this.changeView('focus')
+            })
+            WorkspaceTool({
+              label: '回中', elementId: 'center-object', available: this.canCenterNow(),
+              description: '将选中的物件移动到展位中心', action: () => this.handleCenterClick()
+            })
+            WorkspaceTool({
+              label: '删除', elementId: 'delete-object', available: this.canDeleteNow(),
+              description: '删除选中的物件', danger: true, action: () => this.handleDeleteClick()
+            })
+          }
+          WorkspaceTool({
+            label: this.selectionDetailsExpanded ? '收起' : this.hasSelection ? '详情' : '说明',
+            elementId: 'selection-details-toggle', available: !this.dragging,
+            description: this.selectionDetailsExpanded ? '收起选中详情' : '展开选中详情',
+            active: this.selectionDetailsExpanded, action: () => {
+              this.selectionDetailsExpanded = !this.selectionDetailsExpanded;
+              this.layoutDetailsExpanded = false;
+            }
+          })
+        }
+        .id('editor-context-slot')
+        .width('100%')
+        .constraintSize({ minHeight: Studio.control })
+
+        if (this.selectionDetailsExpanded) {
+          Scroll() {
+            Column({ space: 4 }) {
+              if (this.hasSelection) {
+                Text(this.committedSummary).id('selected-summary').fontSize(12).fontColor(Studio.text)
+                Text(this.selectedFootprintText).id('selected-footprint').fontSize(12).fontColor(Studio.muted)
+              } else {
+                Text('选中物件后可查看中心坐标、占位及旋转角度。')
+                  .fontSize(12)
+                  .fontColor(Studio.muted)
+              }
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+          }
+          .width('100%')
+          .height(68)
+          .align(Alignment.TopStart)
+          .scrollBar(BarState.Auto)
+        }
+      }
+      .width('100%')
+      .padding({ left: 8, right: 4, top: 3, bottom: 3 })
+      .backgroundColor(Studio.surface)
+      .borderRadius(Studio.corner)
+      .border({ width: 1, color: Studio.line })
+
+      Row({ space: 6 }) {
+        WorkspaceTool({
+          label: '↶ 撤销', elementId: 'undo', buttonWidth: 62, available: this.canUndoNow(),
+          description: '撤销上一步有效编辑', action: () => this.handleUndoClick()
+        })
+        WorkspaceTool({
+          label: '↷ 重做', elementId: 'redo', buttonWidth: 62, available: this.canRedoNow(),
+          description: '重做已撤销的编辑', action: () => this.handleRedoClick()
+        })
+        this.layoutStatus(false)
+      }
+      .id('editor-history-toolbar')
+      .width('100%')
+
+      if (this.layoutDetailsExpanded) {
+        Scroll() { this.issueList() }
+          .width('100%')
+          .height(128)
+          .align(Alignment.TopStart)
+          .scrollBar(BarState.Auto)
+      }
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12, top: 4 })
+  }
+
+  @Builder
+  private layoutStatus(inLandscape: boolean) {
+    Button({ type: ButtonType.Normal }) {
+      Column({ space: 2 }) {
+        Text(formatLayoutIssueSummary(this.layoutIssues.length) +
+          (this.layoutDetailsExpanded ? ' · 收起' : ' · 展开'))
+          .id(inLandscape ? 'landscape-layout-issues-title' : 'layout-issues-title')
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.layoutColor())
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text('错误 ' + this.layoutIssues.filter((issue: LayoutIssue): boolean => issue.severity === 'error').length +
+          ' / 提醒 ' + this.layoutIssues.filter((issue: LayoutIssue): boolean => issue.severity === 'warning').length)
+          .fontSize(10)
+          .fontColor(Studio.muted)
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+    }
+    .id(inLandscape ? 'landscape-layout-details-toggle' : 'layout-details-toggle')
+    .height(Studio.control)
+    .width(inLandscape ? '100%' : undefined)
+    .layoutWeight(inLandscape ? 0 : 1)
+    .padding({ left: 10, right: 8 })
+    .backgroundColor(this.layoutFill())
+    .borderRadius(Studio.corner)
+    .enabled(!this.dragging && !this.orientationPending)
+    .accessibilityText(this.layoutDetailsExpanded ? '收起布局检查' : '展开布局检查')
+    .onClick(() => {
+      if (!this.dragging && !this.orientationPending) {
+        this.layoutDetailsExpanded = !this.layoutDetailsExpanded;
+        this.selectionDetailsExpanded = false;
+      }
+    })
+  }
+
+  private layoutColor(): string {
+    if (this.layoutIssues.some((issue: LayoutIssue): boolean => issue.severity === 'error')) {
+      return Studio.danger;
+    }
+    return this.layoutIssues.length === 0 ? Studio.brandInk : Studio.warning;
+  }
+
+  private layoutFill(): string {
+    if (this.layoutIssues.some((issue: LayoutIssue): boolean => issue.severity === 'error')) {
+      return Studio.dangerTint;
+    }
+    return this.layoutIssues.length === 0 ? Studio.tint : Studio.warningTint;
+  }
+
+  @Builder
+  private issueList() {
+    Column({ space: 6 }) {
+      Text('教学提示：入口/预留区提醒仅用于布局练习，不构成消防或安全合规结论。')
+        .id('issue-teaching-note')
+        .fontSize(11)
+        .fontColor(Studio.muted)
+        .width('100%')
+        .accessibilityText('教学提示：入口和预留区提醒仅用于布局练习，不构成消防或安全合规结论')
+      Text('点按提醒定位物件；滚动查看全部')
+        .fontSize(11)
+        .fontColor(Studio.muted)
+        .width('100%')
+      if (this.layoutIssues.length > 0) {
+        ForEach(this.layoutIssues, (issue: LayoutIssue, index: number) => {
+          Row({ space: 6 }) {
+            Text(formatIssueSeverityLabel(issue.severity))
+              .fontSize(9)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(issue.severity === 'error' ? COLOR_DANGER : COLOR_WARNING)
+              .backgroundColor(issue.severity === 'error' ? Studio.dangerTint : Studio.warningTint)
+              .borderRadius(4)
+              .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+              .width(32)
+              .textAlign(TextAlign.Center)
+              .maxLines(1)
+            Column({ space: 2 }) {
+              Text(formatIssueTypeLabel(issue.code) + ' · ' +
+                formatIssueIdsLabel(issue.objectIds))
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(COLOR_TEXT)
+                .width('100%')
+              Text(issue.message)
+                .fontSize(11)
+                .fontColor(Studio.muted)
+                .width('100%')
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+          }
+          .id(this.issueElementId(issue, index))
+          .width('100%')
+          .constraintSize({ minHeight: 44 })
+          .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+          .backgroundColor(issue.severity === 'error' ? Studio.dangerTint : '#FFF7ED')
+          .borderRadius(6)
+          .onClick(() => {
+            this.handleIssueClick(issue);
+          })
+          .accessibilityText(formatIssueSeverityLabel(issue.severity) + '：' +
+            formatIssueTypeLabel(issue.code) + '。' + issue.message +
+            ' 相关物件：' + formatIssueIdsLabel(issue.objectIds))
+        }, (issue: LayoutIssue, index: number) => this.issueElementId(issue, index))
+      } else {
+        Text('没有布局提醒')
+          .fontSize(11)
+          .fontColor(Studio.muted)
+          .width('100%')
+          .padding({ top: 4, bottom: 4 })
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .padding({ left: 16, right: 16, top: 6, bottom: 4 })
+  }
+
+  @Builder
+  private landscapeToolbar() {
+    Scroll() {
+      Row({ space: 4 }) {
+        WorkspaceTool({ label: '↶ 撤销', description: '撤销上一步有效编辑', elementId: 'undo', buttonWidth: 58, available: this.canUndoNow(),
+            action: () => this.handleUndoClick() })
+        WorkspaceTool({ label: '↷ 重做', description: '重做已撤销的编辑', elementId: 'redo', buttonWidth: 58, available: this.canRedoNow(),
+            action: () => this.handleRedoClick() })
+        WorkspaceTool({ label: '适配', elementId: 'landscape-fit', available: this.canChangeView(),
+            action: () => this.changeView('fit') })
+        WorkspaceTool({
+          label: '−', description: '缩小视图', elementId: 'landscape-zoom-out',
+          available: this.canChangeView() && this.viewZoom !== VIEW_ZOOM_MIN,
+          action: () => this.changeView('out')
+        })
+        Text(Math.round(this.viewZoom * 100).toString() + '%')
+          .id('landscape-zoom')
+          .width(40)
+          .fontSize(12)
+          .fontColor(COLOR_TEXT)
+          .textAlign(TextAlign.Center)
+        WorkspaceTool({
+          label: '＋', description: '放大视图', elementId: 'landscape-zoom-in',
+          available: this.canChangeView() && this.viewZoom !== VIEW_ZOOM_MAX,
+          action: () => this.changeView('in')
+        })
+        WorkspaceTool({
+          label: '平移', elementId: 'landscape-pan', available: this.canChangeView(),
+          active: this.panMode, action: () => this.changeView('mode')
+        })
+      }
+    }
+    .scrollable(ScrollDirection.Horizontal)
+    .scrollBar(BarState.Off)
+    .width(Math.min(368, Math.max(232, this.windowWidth - 272)))
+  }
+
+  @Builder
+  private landscapePanel() {
+    Scroll() {
+      Column({ space: 6 }) {
+        WorkspaceTool({
+          label: '＋ 添加物件', elementId: 'landscape-add-object', available: this.canOpenPickerNow(),
+          action: () => this.handlePickerToggle(), active: true, buttonWidth: '100%',
+          description: '打开物件库，点选一个物件添加到展位'
+        })
+        Column({ space: 2 }) {
+          Text(formatObjectCount(this.objectCount))
+            .id('landscape-object-count')
+            .fontSize(11)
+            .fontColor(Studio.muted)
+          Text(this.hasSelection ? this.selectedName : '未选中物件')
+            .id('landscape-selection-title')
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Studio.brandInk)
+            .width('100%')
+            .accessibilityText(this.hasSelection ? '所选物件：' + this.selectedName : '未选中物件')
+          if (this.hasSelection) {
+            Text(this.selectedFootprintText)
+              .id('landscape-selected-footprint')
+              .fontSize(12)
+              .fontColor(Studio.muted)
+            Text(this.committedSummary)
+              .id('landscape-selected-summary')
+              .fontSize(12)
+              .fontColor(Studio.text)
+            Text(formatRotationText(this.selectedRotationDeg))
+              .id('landscape-selected-rotation')
+              .fontSize(12)
+              .fontColor(Studio.primary)
+          } else {
+            Text('点按画布上的物件查看详情').fontSize(12).fontColor(Studio.muted)
+          }
+        }
+        .width('100%')
+        .padding(6)
+        .alignItems(HorizontalAlign.Start)
+        .backgroundColor(Studio.paper)
+        .borderRadius(12)
+        if (this.hasSelection) {
+          Row({ space: 6 }) {
+            WorkspaceTool({ label: '旋转', elementId: 'landscape-rotate-object', buttonWidth: '47%',
+              available: this.canRotateNow(), action: () => this.handleRotateClick() })
+            WorkspaceTool({ label: '聚焦', elementId: 'landscape-focus', buttonWidth: '47%',
+              available: this.canChangeView(), action: () => this.changeView('focus') })
+          }
+          .width('100%')
+          .justifyContent(FlexAlign.SpaceBetween)
+          Row({ space: 6 }) {
+            WorkspaceTool({ label: '回中', elementId: 'landscape-center-object', buttonWidth: '47%',
+              available: this.canCenterNow(), action: () => this.handleCenterClick() })
+            WorkspaceTool({ label: '删除', elementId: 'landscape-delete-object', buttonWidth: '47%',
+              available: this.canDeleteNow(), danger: true, action: () => this.handleDeleteClick() })
+          }
+          .width('100%')
+          .justifyContent(FlexAlign.SpaceBetween)
+        }
+        this.layoutStatus(true)
+        if (this.layoutDetailsExpanded) {
+          this.issueList()
+        }
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding(6)
+    }
+    .id('landscape-panel')
+    .width(Math.max(150, Math.min(190, Math.round(this.windowWidth * 0.22))))
+    .height('100%')
+    .margin({ left: 8 })
+    .align(Alignment.TopStart)
+    .backgroundColor(Studio.surface)
+    .borderRadius(Studio.corner)
+    .border({ width: 1, color: Studio.line })
+    .scrollBar(BarState.Auto)
+  }
+
+  @Builder
+  private editorFeedback() {
+    Scroll() {
+      this.editorFeedbackContent()
+    }
+    .width('100%')
+    // Feedback can change during a drag. Keep the Canvas area stable.
+    .height(this.landscape ? 32 : 40)
+    .align(Alignment.TopStart)
+    .id('editor-feedback')
+    .scrollBar(BarState.Auto)
+  }
+
+  @Builder
+  private editorFeedbackContent() {
+    Column({ space: 2 }) {
+      if (this.dragging) {
+        Text(this.previewSummary)
+          .id('preview-summary')
+          .fontSize(11)
+          .fontColor(Studio.muted)
+          .width('100%')
+          .accessibilityText('拖动预览：' + this.previewSummary)
+      }
+      if (this.message.length > 0) {
+        Text(this.message)
+          .id('editor-message')
+          .accessibilityText('编辑状态：' + this.message)
+          .fontSize(12)
+          .fontColor(this.saveState === 'SaveError' ? Studio.danger : Studio.warning)
+          .backgroundColor(this.saveState === 'SaveError' ? Studio.dangerTint : Studio.warningTint)
+          .borderRadius(8)
+          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+          .width('100%')
+      }
+      Text(this.editorFeedbackText())
+        .id('editor-state')
+        .fontSize(11)
+        .fontColor(COLOR_TEXT)
+        .width('100%')
+        .accessibilityText('操作状态：' + this.editorFeedbackText())
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .padding({ left: 16, right: 16, top: 4, bottom: 4 })
+  }
+
+  private editorFeedbackText(): string {
+    if (this.statusText.startsWith('平移模式：') || this.statusText.startsWith('编辑模式：')) {
+      return this.panMode ? '平移模式：单指移动视野，不编辑物件' : '编辑模式：点按选择，拖动移动物件';
+    }
+    return this.statusText;
   }
 
   /**
@@ -1143,7 +1402,7 @@ export struct EditorWorkspace {
           .id('picker-add-message')
           .fontSize(12)
           .fontColor(COLOR_DANGER)
-          .backgroundColor('#FDECEC')
+          .backgroundColor(Studio.dangerTint)
           .width('100%')
           .padding({ left: 12, right: 12, top: 8, bottom: 8 })
           .borderRadius(8)
@@ -1169,7 +1428,7 @@ export struct EditorWorkspace {
   // ------------------------------------------------------------------
 
   private isLocked(): boolean {
-    return !this.editorReady || this.closing;
+    return !this.editorReady || this.closing || this.orientationPending;
   }
 
   private canPressSave(): boolean {
@@ -1216,12 +1475,12 @@ export struct EditorWorkspace {
 
   private saveStateBackground(): string {
     if (this.saveState === 'SaveError') {
-      return '#FDECEC';
+      return Studio.dangerTint;
     }
     if (this.saveState === 'Dirty' && !this.closing) {
-      return '#FFF7ED';
+      return Studio.warningTint;
     }
-    return '#E8F2EF';
+    return Studio.tint;
   }
 
   private handleSaveClick(): void {
@@ -1232,10 +1491,97 @@ export struct EditorWorkspace {
   }
 
   private handleBackClick(): void {
-    if (this.closing) {
-      return;
+    if (this.landscape) {
+      this.requestDirection(false);
+    } else if (!this.closing && !this.handleWorkspaceBack()) {
+      this.onBack();
     }
-    this.onBack();
+  }
+
+  private directionSaveBusy(): boolean {
+    return this.saveBusy || this.saveState === 'Saving';
+  }
+
+  private handleWorkspaceBack(): boolean {
+    const action = editorBackAction(this.pickerVisible || this.viewMenuVisible ||
+      this.layoutDetailsExpanded || this.selectionDetailsExpanded,
+      this.activeTouchId !== -1 || this.controller.isDragging(),
+      this.orientationPending, this.landscape, this.directionSaveBusy());
+    if (action === EditorBackAction.DISMISS) {
+      this.dismissWorkspaceOverlay();
+    } else if (action === EditorBackAction.CANCEL_GESTURE) {
+      this.cancelWorkspaceGesture();
+    } else if (action === EditorBackAction.EXIT_LANDSCAPE) {
+      this.requestDirection(false);
+    }
+    return action !== EditorBackAction.LEAVE_EDITOR;
+  }
+
+  private dismissWorkspaceOverlay(): void {
+    if (this.pickerVisible) {
+      this.pickerVisible = false;
+    } else if (this.viewMenuVisible) {
+      this.viewMenuVisible = false;
+    } else {
+      this.layoutDetailsExpanded = false;
+      this.selectionDetailsExpanded = false;
+    }
+  }
+
+  private cancelWorkspaceGesture(): void {
+    if (this.controller.isDragging()) {
+      this.controller.cancelDrag();
+      this.statusText = '拖动已取消，位置未改变';
+    }
+    this.activeTouchId = -1;
+    this.touchStartedDrag = false;
+    this.dragMoved = false;
+    this.panLast = null;
+    this.refreshUi();
+    this.drawCanvas();
+  }
+
+  private requestDirection(landscape: boolean): void {
+    if (this.isLocked() || this.directionSaveBusy() || this.pickerVisible) { return; }
+    if (landscape) {
+      this.portraitView = bookmarkEditorView(this.viewState, this.panMode);
+    }
+    this.dismissWorkspaceOverlay();
+    if (this.controller.isDragging() || this.activeTouchId !== -1) {
+      this.cancelWorkspaceGesture();
+    }
+    if (!this.onOrientationRequest(landscape) && landscape) {
+      this.portraitView = null;
+    }
+  }
+
+  private onLandscapeChanged(): void {
+    if (this.landscape === this.laidOutLandscape) { return; }
+    this.laidOutLandscape = this.landscape;
+    if (this.landscape) {
+      const selected = this.controller.getSelectedObject();
+      const focus: Point | null = selected === null ? this.portraitView?.focus ?? null :
+        { x: selected.centerX, y: selected.centerY };
+      this.transitionView = { zoom: 1, focus: focus, pan: false };
+      this.panMode = false;
+      this.refreshViewport();
+    } else {
+      this.restorePortraitView();
+    }
+  }
+
+  private onDirectionPendingChanged(): void {
+    if (!this.orientationPending && !this.landscape && !this.laidOutLandscape) {
+      this.restorePortraitView();
+    }
+  }
+
+  private restorePortraitView(): void {
+    if (this.portraitView === null) { return; }
+    this.transitionView = this.portraitView;
+    this.panMode = this.portraitView.pan;
+    this.portraitView = null;
+    this.refreshViewport();
   }
 
   // ------------------------------------------------------------------
@@ -1243,7 +1589,7 @@ export struct EditorWorkspace {
   // ------------------------------------------------------------------
 
   private catalogSummaryText(): string {
-    return this.catalogItems.length.toString() + ' 件可选 · 真实目录尺寸';
+    return this.catalogItems.length.toString() + ' 类可选';
   }
 
   private pickerDisabledNow(): boolean {
@@ -1328,6 +1674,9 @@ export struct EditorWorkspace {
     this.touchStartedDrag = false;
     this.dragMoved = false;
     this.refreshViewport();
+    if (!this.orientationPending && width > 0 && height > 0) {
+      this.transitionView = null;
+    }
     this.refreshUi();
     this.drawCanvas();
   }
@@ -1336,8 +1685,8 @@ export struct EditorWorkspace {
     const template: BoothTemplate = this.controller.getTemplate();
     const next = createEditorView(this.canvasWidthVp, this.canvasHeightVp,
       template.widthCm, template.heightCm, DEFAULT_VIEWPORT_PADDING_VP,
-      this.viewState === null ? 1 : this.viewState.zoom,
-      this.viewState === null ? null : this.viewState.worldFocus);
+      this.transitionView?.zoom ?? this.viewState?.zoom ?? 1,
+      this.transitionView !== null ? this.transitionView.focus : this.viewState?.worldFocus ?? null);
     this.applyView(next);
   }
 
@@ -1364,28 +1713,34 @@ export struct EditorWorkspace {
       MenuItem({ content: '放大 +25%' })
         .height(44)
         .enabled(this.viewZoom < VIEW_ZOOM_MAX)
-        .onClick(() => { this.changeView('in'); })
+        .onClick(() => { this.chooseView('in'); })
       MenuItem({ content: '缩小 −25%' })
         .height(44)
         .enabled(this.viewZoom > VIEW_ZOOM_MIN)
-        .onClick(() => { this.changeView('out'); })
+        .onClick(() => { this.chooseView('out'); })
       MenuItem({ content: '适配全图' })
         .height(44)
-        .onClick(() => { this.changeView('fit'); })
+        .onClick(() => { this.chooseView('fit'); })
       MenuItem({ content: '聚焦选中物件（160%）' })
         .height(44)
         .enabled(this.hasSelection)
-        .onClick(() => { this.changeView('focus'); })
+        .onClick(() => { this.chooseView('focus'); })
       MenuItem({ content: this.panMode ? '退出平移，恢复编辑' : '进入平移模式' })
         .height(44)
-        .onClick(() => { this.changeView('mode'); })
+        .onClick(() => { this.chooseView('mode'); })
     }
+  }
+
+  private chooseView(action: string): void {
+    this.viewMenuVisible = false;
+    this.changeView(action);
   }
 
   private changeView(action: string): void {
     if (!this.canChangeView() || this.viewState === null) {
       return;
     }
+    this.transitionView = null;
     if (action === 'mode') {
       this.panLast = null;
       this.panMode = !this.panMode;
@@ -1427,6 +1782,7 @@ export struct EditorWorkspace {
     const touch: TouchObject | null = findTouch(event.changedTouches, this.activeTouchId);
     if (touch !== null && this.panLast !== null && this.viewState !== null &&
       Number.isFinite(touch.x) && Number.isFinite(touch.y)) {
+      this.transitionView = null;
       this.applyView(panEditorView(this.viewState,
         touch.x - this.panLast.x, touch.y - this.panLast.y));
       this.panLast = { x: touch.x, y: touch.y };
@@ -1889,133 +2245,155 @@ export struct EditorWorkspace {
   // Drawing
   // ------------------------------------------------------------------
 
+
   private drawCanvas(): void {
     if (!this.editorReady || !this.canvasReady ||
       this.canvasWidthVp <= 0 || this.canvasHeightVp <= 0) {
       return;
     }
-    this.context.clearRect(0, 0, this.canvasWidthVp, this.canvasHeightVp);
-    this.context.fillStyle = COLOR_CANVAS;
-    this.context.fillRect(0, 0, this.canvasWidthVp, this.canvasHeightVp);
-    const noDash: number[] = [];
-    this.context.setLineDash(noDash);
+    this.context.save();
+    try {
+      this.context.beginPath();
+      this.context.setLineDash([]);
+      this.context.globalAlpha = 1;
+      this.context.shadowBlur = 0;
+      this.context.shadowColor = 'transparent';
+      this.context.clearRect(0, 0, this.canvasWidthVp, this.canvasHeightVp);
+      this.context.fillStyle = CANVAS_BACKGROUND;
+      this.context.fillRect(0, 0, this.canvasWidthVp, this.canvasHeightVp);
+      if (this.viewport === null) {
+        this.drawCenteredMessage('画布尺寸不足，无法绘制展位');
+        return;
+      }
+      const template: BoothTemplate = this.controller.getTemplate();
+      const booth = this.worldRectToScreen({ x: 0, y: 0, width: template.widthCm, height: template.heightCm });
+      if (booth === null) {
+        return;
+      }
+      this.context.fillStyle = BOOTH_FLOOR;
+      this.context.fillRect(booth.x, booth.y, booth.width, booth.height);
+      this.drawGrid(booth, template);
+      const reserved: Rect[] = this.drawReservedAreas(template);
+      this.drawWalls(template);
+      this.drawOpenSides(template);
+      this.drawObjects(booth, reserved);
+    } finally {
+      this.context.restore();
+      this.context.beginPath();
+    }
+  }
 
+  private drawGrid(booth: Rect, template: BoothTemplate): void {
     if (this.viewport === null) {
-      this.drawCenteredMessage('画布尺寸不足，无法绘制展位');
       return;
     }
-
-    const template: BoothTemplate = this.controller.getTemplate();
-    this.drawBoothBase(template);
-    this.drawGrid(template);
-    this.drawReservedAreas(template);
-    this.drawWalls(template);
-    this.drawObjects();
-    this.drawSelectedOutline();
-    this.drawPreview();
-    this.drawEntryDirection(template);
+    if (isGridVisible(GRID_MINOR_STEP_CM, this.viewport.scale)) {
+      this.drawGridLayer(booth, template, GRID_MINOR_STEP_CM, MINOR_GRID, 0.5);
+    }
+    this.drawGridLayer(booth, template, GRID_MAJOR_STEP_CM, MAJOR_GRID, 0.8);
   }
 
-  private drawBoothBase(template: BoothTemplate): void {
-    const topLeft: Point | null = this.worldPointToScreen(0, 0);
-    const bottomRight: Point | null = this.worldPointToScreen(template.widthCm, template.heightCm);
-    if (topLeft === null || bottomRight === null) {
+  private drawGridLayer(booth: Rect, template: BoothTemplate, step: number, color: string, lineWidth: number): void {
+    const left: number = Math.max(booth.x, 0);
+    const top: number = Math.max(booth.y, 0);
+    const right: number = Math.min(booth.x + booth.width, this.canvasWidthVp);
+    const bottom: number = Math.min(booth.y + booth.height, this.canvasHeightVp);
+    if (left >= right || top >= bottom) {
       return;
     }
-    const width: number = bottomRight.x - topLeft.x;
-    const height: number = bottomRight.y - topLeft.y;
-    this.context.fillStyle = COLOR_BOOTH;
-    this.context.fillRect(topLeft.x, topLeft.y, width, height);
-    this.context.strokeStyle = COLOR_BORDER;
-    this.context.lineWidth = 1;
-    this.context.strokeRect(topLeft.x, topLeft.y, width, height);
-  }
-
-  private drawGrid(template: BoothTemplate): void {
-    const minorDash: number[] = [];
-    this.context.setLineDash(minorDash);
-    this.context.strokeStyle = COLOR_BORDER;
-    this.context.lineWidth = 0.5;
     this.context.beginPath();
-    for (let x = GRID_STEP_CM; x < template.widthCm; x += GRID_STEP_CM) {
-      const top: Point | null = this.worldPointToScreen(x, 0);
-      const bottom: Point | null = this.worldPointToScreen(x, template.heightCm);
-      if (top !== null && bottom !== null) {
-        this.context.moveTo(top.x, top.y);
-        this.context.lineTo(bottom.x, bottom.y);
+    this.context.strokeStyle = color;
+    this.context.lineWidth = lineWidth;
+    const scaleX: number = booth.width / template.widthCm;
+    const scaleY: number = booth.height / template.heightCm;
+    for (let x = step; x < template.widthCm; x += step) {
+      const vx: number = booth.x + x * scaleX;
+      if (vx >= left && vx <= right && (step !== GRID_MINOR_STEP_CM || x % GRID_MAJOR_STEP_CM !== 0)) {
+        this.context.moveTo(vx, top);
+        this.context.lineTo(vx, bottom);
       }
     }
-    for (let y = GRID_STEP_CM; y < template.heightCm; y += GRID_STEP_CM) {
-      const left: Point | null = this.worldPointToScreen(0, y);
-      const right: Point | null = this.worldPointToScreen(template.widthCm, y);
-      if (left !== null && right !== null) {
-        this.context.moveTo(left.x, left.y);
-        this.context.lineTo(right.x, right.y);
-      }
-    }
-    this.context.stroke();
-
-    this.context.strokeStyle = COLOR_GRID_MAJOR;
-    this.context.lineWidth = 1;
-    this.context.beginPath();
-    for (let x = MAJOR_GRID_STEP_CM; x < template.widthCm; x += MAJOR_GRID_STEP_CM) {
-      const top: Point | null = this.worldPointToScreen(x, 0);
-      const bottom: Point | null = this.worldPointToScreen(x, template.heightCm);
-      if (top !== null && bottom !== null) {
-        this.context.moveTo(top.x, top.y);
-        this.context.lineTo(bottom.x, bottom.y);
-      }
-    }
-    for (let y = MAJOR_GRID_STEP_CM; y < template.heightCm; y += MAJOR_GRID_STEP_CM) {
-      const left: Point | null = this.worldPointToScreen(0, y);
-      const right: Point | null = this.worldPointToScreen(template.widthCm, y);
-      if (left !== null && right !== null) {
-        this.context.moveTo(left.x, left.y);
-        this.context.lineTo(right.x, right.y);
+    for (let y = step; y < template.heightCm; y += step) {
+      const vy: number = booth.y + y * scaleY;
+      if (vy >= top && vy <= bottom && (step !== GRID_MINOR_STEP_CM || y % GRID_MAJOR_STEP_CM !== 0)) {
+        this.context.moveTo(left, vy);
+        this.context.lineTo(right, vy);
       }
     }
     this.context.stroke();
   }
 
-  private drawReservedAreas(template: BoothTemplate): void {
-    for (let i = 0; i < template.reservedAreas.length; i++) {
-      const screen: Rect | null = this.worldRectToScreen(template.reservedAreas[i]);
+  private drawReservedAreas(template: BoothTemplate): Rect[] {
+    const reserved: Rect[] = [];
+    for (const area of template.reservedAreas) {
+      const screen = this.worldRectToScreen(area);
       if (screen === null) {
         continue;
       }
-      this.context.fillStyle = '#FFF8EF';
+      reserved.push(screen);
+      this.context.fillStyle = ENTRY_FILL;
       this.context.fillRect(screen.x, screen.y, screen.width, screen.height);
-      this.context.strokeStyle = COLOR_ACCENT;
-      this.context.lineWidth = 1.2;
-      this.context.strokeRect(screen.x, screen.y, screen.width, screen.height);
-      if (screen.width >= 42 && screen.height >= 12) {
-        const label: string = screen.width >= 96 ? '预留区（教学提示）' : '预留区';
-        const fontSize: number = Math.max(8, Math.min(10, screen.height * 0.4));
-        this.context.font = fontSize.toFixed(0) + 'px sans-serif';
-        this.context.fillStyle = COLOR_WARNING;
+      this.context.strokeStyle = ENTRY_EDGE;
+      this.context.lineWidth = 1;
+      if (screen.width > 1 && screen.height > 1) {
+        this.context.strokeRect(screen.x + 0.5, screen.y + 0.5, screen.width - 1, screen.height - 1);
+      }
+      const fromRight: boolean = template.openSides.indexOf('right') >= 0 &&
+        area.x + area.width === template.widthCm;
+      const fromBottom: boolean = template.openSides.indexOf('bottom') >= 0 &&
+        area.y + area.height === template.heightCm;
+      if (!fromRight && !fromBottom) {
+        continue;
+      }
+      const cx: number = screen.x + screen.width / 2;
+      const cy: number = screen.y + screen.height / 2;
+      const text: string = '预留区';
+      this.context.font = '9vp sans-serif';
+      const textWidth: number = this.context.measureText(text).width;
+      if (screen.width < 14 || screen.height < 14 || !this.rectVisible(screen)) {
+        continue;
+      }
+      this.context.beginPath();
+      if (fromRight) {
+        this.context.moveTo(cx + 4, cy);
+        this.context.lineTo(cx - 4, cy);
+        this.context.lineTo(cx - 1, cy - 3);
+        this.context.moveTo(cx - 4, cy);
+        this.context.lineTo(cx - 1, cy + 3);
+      } else {
+        this.context.moveTo(cx, cy + 3);
+        this.context.lineTo(cx, cy - 5);
+        this.context.lineTo(cx - 3, cy - 2);
+        this.context.moveTo(cx, cy - 5);
+        this.context.lineTo(cx + 3, cy - 2);
+      }
+      this.context.stroke();
+      if (screen.width >= textWidth + 6 && screen.height >= 29) {
+        this.context.fillStyle = ENTRY_EDGE;
         this.context.textAlign = 'center';
         this.context.textBaseline = 'middle';
-        this.context.fillText(label, screen.x + screen.width / 2, screen.y + screen.height / 2);
+        this.context.fillText(text, cx, cy + 9);
       }
     }
+    return reserved;
   }
 
   private drawWalls(template: BoothTemplate): void {
-    this.context.strokeStyle = COLOR_PRIMARY;
-    this.context.lineWidth = 6;
+    this.context.strokeStyle = BOOTH_WALL;
+    this.context.lineWidth = WALL_LINE_WIDTH_VP;
     for (let i = 0; i < template.wallSides.length; i++) {
       this.drawSideLine(template.wallSides[i], template);
     }
+  }
 
-    const dashed: number[] = [7, 5];
-    this.context.setLineDash(dashed);
-    this.context.strokeStyle = COLOR_ACCENT;
-    this.context.lineWidth = 2.5;
+  private drawOpenSides(template: BoothTemplate): void {
+    this.context.setLineDash(OPEN_SIDE_DASH);
+    this.context.strokeStyle = OPEN_EDGE;
+    this.context.lineWidth = OPEN_LINE_WIDTH_VP;
     for (let i = 0; i < template.openSides.length; i++) {
       this.drawSideLine(template.openSides[i], template);
     }
-    const noDash: number[] = [];
-    this.context.setLineDash(noDash);
+    this.context.setLineDash([]);
   }
 
   private drawSideLine(side: Side, template: BoothTemplate): void {
@@ -2045,209 +2423,173 @@ export struct EditorWorkspace {
     this.context.stroke();
   }
 
-  private drawObjects(): void {
+  private drawObjects(booth: Rect, reserved: Rect[]): void {
     const objects: PlacedObject[] = this.controller.getObjects();
     const preview: PlacedObject | null = this.controller.getPreviewObject();
-    if (preview !== null) {
-      for (let i = 0; i < objects.length; i++) {
-        if (objects[i].id === preview.id) {
-          objects[i] = preview;
+    const styles: Map<string, number> = collectCanvasIssues(this.layoutIssues);
+    const frames: CanvasObjectFrame[] = [];
+    objects.sort((a: PlacedObject, b: PlacedObject) => a.zIndex - b.zIndex);
+    for (const committed of objects) {
+      const committedFootprint = this.controller.getFootprint(committed);
+      if (committedFootprint.code !== 'OK' || committedFootprint.data === undefined) {
+        continue;
+      }
+      const rect = this.worldRectToScreen(committedFootprint.data);
+      const inPreview = preview !== null && preview.id === committed.id;
+      const object = inPreview && preview !== null ? preview : committed;
+      let display = rect;
+      if (inPreview) {
+        const footprint = this.controller.getFootprint(object);
+        if (footprint.code === 'OK' && footprint.data !== undefined) {
+          display = this.worldRectToScreen(footprint.data);
         }
       }
-    }
-    objects.sort((a: PlacedObject, b: PlacedObject) => a.zIndex - b.zIndex);
-    for (let i = 0; i < objects.length; i++) {
-      const object: PlacedObject = objects[i];
-      // Unknown catalog ids have no real dimensions or visual. Reject them
-      // rather than inventing a size; the committed object stays untouched.
-      const visual: ObjectVisualDraw | null =
-        resolveObjectVisualForCatalogId(this.controller, this.viewport, object);
-      if (visual === null) {
+      const visual = resolveObjectVisualForCatalogId(this.controller, this.viewport, object);
+      if (rect === null || display === null || visual === null) {
         continue;
       }
-      // The procedural top view owns the object body. Its extents are the
-      // UNROTATED catalog sizes scaled once, and rotation is applied once
-      // inside drawObjectVisual; the rotated footprint is never re-rotated.
       drawObjectVisual(this.context, visual.imageKey, visual.centerX,
         visual.centerY, visual.widthVp, visual.heightVp, visual.rotation);
-
-      const footprint = this.controller.getFootprint(object);
-      if (footprint.code !== 'OK' || footprint.data === undefined) {
-        continue;
-      }
-      const screen: Rect | null = this.worldRectToScreen(footprint.data);
-      if (screen === null) {
-        continue;
-      }
-      const selected: boolean = this.selectedId === object.id;
-      const strokeColor: string = selected ? this.selectedOutlineColor() : COLOR_PRIMARY;
-      this.drawObjectLabel(object, screen);
-      this.drawOrientationMarker(object.rotation, screen, strokeColor);
+      frames.push({
+        id: object.id, catalogId: object.catalogId, rect: display, committed: rect,
+        issue: styles.get(object.id) ?? 0, preview: inPreview
+      });
     }
+    for (const frame of frames) {
+      if (frame.preview) {
+        this.context.strokeStyle = SELECTION_COLOR;
+        this.context.globalAlpha = 0.65;
+        this.context.lineWidth = 1.2;
+        this.context.setLineDash([4, 3]);
+        this.strokeFootprint(frame.rect);
+        this.context.setLineDash([]);
+        this.context.globalAlpha = 1;
+      }
+      this.drawIssueOutline(frame);
+    }
+    this.drawLabels(frames, booth, reserved);
   }
 
-  /** Presentation-only emphasis linked to the selected object's issues. */
-  private selectedOutlineColor(): string {
-    if (this.selectedIssueSeverity === 'error') {
-      return COLOR_DANGER;
-    }
-    if (this.selectedIssueSeverity === 'warning') {
-      return COLOR_WARNING;
-    }
-    return COLOR_ACCENT;
+  private strokeFootprint(rect: Rect): void {
+    this.context.strokeRect(rect.x, rect.y, rect.width, rect.height);
   }
 
-  private drawObjectLabel(object: PlacedObject, screen: Rect): void {
-    if (screen.width < 30 || screen.height < 14) {
+  private drawIssueOutline(frame: CanvasObjectFrame): void {
+    const overlap: boolean = (frame.issue & DRAW_OVERLAP) !== 0;
+    const entry: boolean = (frame.issue & DRAW_ENTRY) !== 0;
+    const error: boolean = (frame.issue & DRAW_ERROR) !== 0;
+    if (!overlap && !entry && !error) {
       return;
     }
-    const fontSize: number = Math.max(9, Math.min(13, screen.height * 0.3));
-    this.context.font = fontSize.toFixed(0) + 'px sans-serif';
-    this.context.fillStyle = COLOR_TEXT;
+    this.context.lineWidth = ISSUE_LINE_WIDTH_VP;
+    this.context.strokeStyle = error ? BOUNDS_ERROR : (overlap ? OVERLAP_WARNING : ENTRY_WARNING);
+    this.context.setLineDash(overlap || error ? [] : [4, 3]);
+    this.strokeFootprint(frame.committed);
+    this.context.setLineDash([]);
+    if (entry && (overlap || error)) {
+      const rect: Rect = frame.committed;
+      const width: number = Math.min(rect.width * 0.45, 12);
+      this.context.strokeStyle = ENTRY_WARNING;
+      this.context.beginPath();
+      this.context.moveTo(rect.x + (rect.width - width) / 2, rect.y + rect.height + 3);
+      this.context.lineTo(rect.x + (rect.width + width) / 2, rect.y + rect.height + 3);
+      this.context.stroke();
+    }
+  }
+
+  private drawSelectionCorners(rect: Rect): void {
+    const left: number = rect.x - 3;
+    const top: number = rect.y - 3;
+    const right: number = rect.x + rect.width + 3;
+    const bottom: number = rect.y + rect.height + 3;
+    const arm: number = Math.min(7, rect.width / 3, rect.height / 3);
+    this.context.strokeStyle = SELECTION_COLOR;
+    this.context.lineWidth = SELECTION_LINE_WIDTH_VP;
+    this.context.beginPath();
+    this.context.moveTo(left, top + arm);
+    this.context.lineTo(left, top);
+    this.context.lineTo(left + arm, top);
+    this.context.moveTo(right - arm, top);
+    this.context.lineTo(right, top);
+    this.context.lineTo(right, top + arm);
+    this.context.moveTo(right, bottom - arm);
+    this.context.lineTo(right, bottom);
+    this.context.lineTo(right - arm, bottom);
+    this.context.moveTo(left + arm, bottom);
+    this.context.lineTo(left, bottom);
+    this.context.lineTo(left, bottom - arm);
+    this.context.stroke();
+  }
+
+  private rectVisible(rect: Rect): boolean {
+    return rect.x >= 1 && rect.y >= 1 &&
+      rect.x + rect.width <= this.canvasWidthVp - 1 && rect.y + rect.height <= this.canvasHeightVp - 1;
+  }
+
+  private drawLabels(frames: CanvasObjectFrame[], booth: Rect, reserved: Rect[]): void {
+    const protectedRects: Rect[] = reserved.slice();
+    let selected: CanvasObjectFrame | undefined = undefined;
+    for (const frame of frames) {
+      protectedRects.push(frame.rect);
+      if (frame.issue !== 0) {
+        protectedRects.push(paddedRect(frame.committed, 4));
+      }
+      if (frame.id === this.selectedId) {
+        selected = frame;
+      }
+    }
     this.context.textAlign = 'center';
     this.context.textBaseline = 'middle';
-    this.context.fillText(this.catalogName(object.catalogId),
-      screen.x + screen.width / 2, screen.y + screen.height / 2);
+    if (selected !== undefined) {
+      this.drawSelectionCorners(selected.rect);
+      const text: string = this.catalogName(selected.catalogId);
+      this.context.font = canvasLabelFont(true);
+      const width: number = this.context.measureText(text).width + 8;
+      const canvas: Rect = { x: 0, y: 0, width: this.canvasWidthVp, height: this.canvasHeightVp };
+      const label = resolveCanvasLabel(selected.rect, width, 18, canvas, protectedRects, true);
+      if (label !== null) {
+        protectedRects.push(label);
+        this.drawNamePlate(text, label, SELECTED_LABEL, true);
+      }
+      protectedRects.push(paddedRect(selected.rect, 5));
+    }
+    const left: number = Math.max(0, booth.x);
+    const top: number = Math.max(0, booth.y);
+    const visibleBooth: Rect = { x: left, y: top,
+      width: Math.min(this.canvasWidthVp, booth.x + booth.width) - left,
+      height: Math.min(this.canvasHeightVp, booth.y + booth.height) - top };
+    this.context.font = canvasLabelFont(false);
+    for (let i = frames.length - 1; i >= 0; i--) {
+      const frame: CanvasObjectFrame = frames[i];
+      const rect: Rect = frame.rect;
+      if (frame.id === this.selectedId || frame.issue !== 0 || rect.width < 30 || rect.height < 18 ||
+        !this.rectVisible(rect)) {
+        continue;
+      }
+      const text: string = this.catalogName(frame.catalogId);
+      const width: number = this.context.measureText(text).width + 6;
+      if (width > rect.width) {
+        continue;
+      }
+      const label = resolveCanvasLabel(rect, width, 14, visibleBooth, protectedRects, false);
+      if (label !== null) {
+        protectedRects.push(label);
+        this.drawNamePlate(text, label, OBJECT_LABEL, false);
+      }
+    }
   }
 
-  /**
-   * A corner notch marks the local top-left corner after clockwise rotation:
-   * 0 -> top-left, 90 -> top-right, 180 -> bottom-right, 270 -> bottom-left.
-   * Four 90 degree turns therefore return to exactly the same visual marker.
-   */
-  private drawOrientationMarker(rotation: Rotation, screen: Rect, color: string): void {
-    const extent: number = Math.min(screen.width, screen.height);
-    const inset: number = Math.max(3, Math.min(6, extent * 0.18));
-    const radius: number = Math.max(2.5, Math.min(4, extent * 0.12));
-    let markerX: number = screen.x + inset;
-    let markerY: number = screen.y + inset;
-    if (rotation === 90) {
-      markerX = screen.x + screen.width - inset;
-      markerY = screen.y + inset;
-    } else if (rotation === 180) {
-      markerX = screen.x + screen.width - inset;
-      markerY = screen.y + screen.height - inset;
-    } else if (rotation === 270) {
-      markerX = screen.x + inset;
-      markerY = screen.y + screen.height - inset;
-    }
-
-    this.context.beginPath();
-    this.context.arc(markerX, markerY, radius, 0, Math.PI * 2);
+  private drawNamePlate(text: string, box: Rect, color: string, selected: boolean): void {
+    this.context.globalAlpha = selected ? 1 : 0.87;
+    this.context.fillStyle = BOOTH_FLOOR;
+    this.context.fillRect(box.x, box.y, box.width, box.height);
+    this.context.globalAlpha = 1;
     this.context.fillStyle = color;
-    this.context.fill();
-  }
-
-  private drawSelectedOutline(): void {
-    const preview: PlacedObject | null = this.controller.getPreviewObject();
-    const selected: PlacedObject | null = preview === null ? this.controller.getSelectedObject() : preview;
-    if (selected === null) {
-      return;
-    }
-    const footprint = this.controller.getFootprint(selected);
-    if (footprint.code !== 'OK' || footprint.data === undefined) {
-      return;
-    }
-    const screen: Rect | null = this.worldRectToScreen(footprint.data);
-    if (screen === null) {
-      return;
-    }
-    const outlineColor: string = this.selectedOutlineColor();
-    this.context.strokeStyle = outlineColor;
-    this.context.lineWidth = 3;
-    this.context.strokeRect(screen.x, screen.y, screen.width, screen.height);
-    this.drawSelectionHandles(screen, outlineColor);
-  }
-
-  /** Four compact corner handles make the selection outline easy to spot. */
-  private drawSelectionHandles(screen: Rect, color: string): void {
-    const size: number = 5;
-    const offset: number = size / 2;
-    this.context.fillStyle = color;
-    this.context.fillRect(screen.x - offset, screen.y - offset, size, size);
-    this.context.fillRect(screen.x + screen.width - offset, screen.y - offset, size, size);
-    this.context.fillRect(screen.x - offset, screen.y + screen.height - offset, size, size);
-    this.context.fillRect(screen.x + screen.width - offset,
-      screen.y + screen.height - offset, size, size);
-  }
-
-  private drawPreview(): void {
-    if (!this.controller.isDragging()) {
-      return;
-    }
-    const preview: PlacedObject | null = this.controller.getPreviewObject();
-    if (preview === null) {
-      return;
-    }
-    const footprint = this.controller.getFootprint(preview);
-    if (footprint.code !== 'OK' || footprint.data === undefined) {
-      return;
-    }
-    const screen: Rect | null = this.worldRectToScreen(footprint.data);
-    if (screen === null) {
-      return;
-    }
-    this.context.fillStyle = '#FFF3E4';
-    this.context.fillRect(screen.x, screen.y, screen.width, screen.height);
-    const dashed: number[] = [6, 4];
-    this.context.setLineDash(dashed);
-    this.context.strokeStyle = COLOR_ACCENT;
-    this.context.lineWidth = 2.5;
-    this.context.strokeRect(screen.x, screen.y, screen.width, screen.height);
-    const noDash: number[] = [];
-    this.context.setLineDash(noDash);
-    this.context.beginPath();
-    this.context.arc(screen.x + screen.width / 2, screen.y + screen.height / 2,
-      2.5, 0, Math.PI * 2);
-    this.context.fillStyle = COLOR_ACCENT;
-    this.context.fill();
-  }
-
-  private drawEntryDirection(template: BoothTemplate): void {
-    if (hasSide(template.openSides, 'bottom')) {
-      const anchor: Point | null = this.worldPointToScreen(template.widthCm / 2, template.heightCm);
-      if (anchor !== null) {
-        this.context.font = '12px sans-serif';
-        this.context.fillStyle = COLOR_PRIMARY;
-        this.context.textAlign = 'center';
-        this.context.textBaseline = 'top';
-        this.context.fillText('入口方向 ↓', anchor.x, anchor.y + 8);
-      }
-    }
-    if (hasSide(template.openSides, 'right')) {
-      const anchor: Point | null = this.worldPointToScreen(template.widthCm, template.heightCm / 2);
-      if (anchor !== null) {
-        this.context.font = '11px sans-serif';
-        this.context.fillStyle = COLOR_ACCENT;
-        this.context.textAlign = 'left';
-        this.context.textBaseline = 'middle';
-        this.context.fillText('开放 →', anchor.x + 8, anchor.y);
-      }
-    }
-    if (hasSide(template.openSides, 'left')) {
-      const anchor: Point | null = this.worldPointToScreen(0, template.heightCm / 2);
-      if (anchor !== null) {
-        this.context.font = '11px sans-serif';
-        this.context.fillStyle = COLOR_ACCENT;
-        this.context.textAlign = 'right';
-        this.context.textBaseline = 'middle';
-        this.context.fillText('← 开放', anchor.x - 8, anchor.y);
-      }
-    }
-    if (hasSide(template.openSides, 'top')) {
-      const anchor: Point | null = this.worldPointToScreen(template.widthCm / 2, 0);
-      if (anchor !== null) {
-        this.context.font = '11px sans-serif';
-        this.context.fillStyle = COLOR_ACCENT;
-        this.context.textAlign = 'center';
-        this.context.textBaseline = 'bottom';
-        this.context.fillText('↑ 开放', anchor.x, anchor.y - 6);
-      }
-    }
+    this.context.fillText(text, box.x + box.width / 2, box.y + box.height / 2);
   }
 
   private drawCenteredMessage(message: string): void {
-    this.context.font = '13px sans-serif';
+    this.context.font = '13vp sans-serif';
     this.context.fillStyle = COLOR_TEXT;
     this.context.textAlign = 'center';
     this.context.textBaseline = 'middle';

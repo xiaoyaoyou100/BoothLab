@@ -14,6 +14,9 @@ import rebuildCoordinatorListTest from './RebuildCoordinatorList.test';
 import m3ObjectVisualsTest from './M3ObjectVisuals.test';
 import m3PlanUiTest from './M3PlanUi.test';
 import m3EditorUiTest from './M3EditorUi.test';
+import editorOrientationTest from './EditorOrientation.test';
+
+import productivityTest from './Productivity.test';
 
 export default function testsuite() {
   localUnitTest();
@@ -31,4 +34,6 @@ export default function testsuite() {
   m3ObjectVisualsTest();
   m3PlanUiTest();
   m3EditorUiTest();
+  editorOrientationTest();
+  productivityTest();
 }

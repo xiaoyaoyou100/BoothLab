@@ -17,6 +17,16 @@ export interface EditorViewState {
   viewport: Viewport;
 }
 
+export interface EditorViewBookmark {
+  zoom: number;
+  focus: Point | null;
+  pan: boolean;
+}
+
+export function bookmarkEditorView(view: EditorViewState | null, pan: boolean): EditorViewBookmark {
+  return { zoom: view?.zoom ?? 1, focus: view?.worldFocus ?? null, pan: pan };
+}
+
 function boundedSize(value: number): boolean {
   // Reject unusable/extreme input instead of propagating overflow/underflow.
   return Number.isFinite(value) && value >= 0.000001 && value <= 1000000000;

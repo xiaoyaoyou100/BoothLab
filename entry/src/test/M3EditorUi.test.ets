@@ -4,6 +4,7 @@ import {
   CatalogItem,
   LayoutIssue,
   PlacedObject,
+  Rect,
   Viewport
 } from '../main/ets/model/BoothModels';
 import { SaveState } from '../main/ets/model/M2Contracts';
@@ -20,6 +21,8 @@ import {
   canRotateAction,
   canSaveAction,
   canUndoAction,
+  canvasLabelFont,
+  collectCanvasIssues,
   findIssueSeverityForObject,
   findLegalAddCenter,
   formatFootprintText,
@@ -32,9 +35,20 @@ import {
   formatSaveButtonLabel,
   formatSaveStateLabel,
   formatSelectedCenterText,
+  GRID_MAJOR_STEP_CM,
+  GRID_MINOR_STEP_CM,
+  GRID_MIN_SPACING_VP,
+  isGridVisible,
   isPickerDisabled,
+  ISSUE_LINE_WIDTH_VP,
+  NORMAL_LABEL_FONT_VP,
+  OPEN_LINE_WIDTH_VP,
   resolveObjectVisualDraw,
-  resolveObjectVisualForCatalogId
+  resolveObjectVisualForCatalogId,
+  resolveCanvasLabel,
+  SELECTED_LABEL_FONT_VP,
+  SELECTION_LINE_WIDTH_VP,
+  WALL_LINE_WIDTH_VP
 } from '../main/ets/components/editor/EditorWorkspace';
 
 /**
@@ -91,6 +105,10 @@ function requireDraw(viewport: Viewport | null, object: PlacedObject,
     throw new Error('Test expected a drawable object visual.');
   }
   return draw;
+}
+
+function expectClose(actual: number, expected: number): void {
+  expect(Math.abs(actual - expected) < 0.000001).assertTrue();
 }
 
 export default function m3EditorUiTest() {
@@ -588,5 +606,88 @@ export default function m3EditorUiTest() {
       expect(controller.canUndo()).assertFalse();
       expect(controller.getLayoutIssues().length).assertEqual(0);
     });
+
+    // ------------------------------------------------------------------
+    // CV-01-A visual contract (pure helpers used by the Canvas)
+    // ------------------------------------------------------------------
+
+    it('locksTheCvVisualContractMetrics', 0, () => {
+      expect(GRID_MINOR_STEP_CM).assertEqual(50);
+      expect(GRID_MAJOR_STEP_CM).assertEqual(100);
+      expect(GRID_MIN_SPACING_VP).assertEqual(8);
+      expect(WALL_LINE_WIDTH_VP).assertEqual(3);
+      expect(OPEN_LINE_WIDTH_VP).assertEqual(1.2);
+      expect(SELECTION_LINE_WIDTH_VP).assertEqual(1.8);
+      expect(NORMAL_LABEL_FONT_VP).assertEqual(10);
+      expect(SELECTED_LABEL_FONT_VP).assertEqual(12);
+      expect(ISSUE_LINE_WIDTH_VP).assertEqual(1.7);
+    });
+
+    it('cutsOffGridLevelsWhenWorldSpacingFallsBelowEightVp', 0, () => {
+      expect(isGridVisible(50, 0.16)).assertTrue();
+      expect(isGridVisible(50, 0.159)).assertFalse();
+      expect(isGridVisible(100, 0.08)).assertTrue();
+      expect(isGridVisible(100, 0.079)).assertFalse();
+      expect(isGridVisible(50, 0)).assertFalse();
+      expect(isGridVisible(50, NaN)).assertFalse();
+      expect(isGridVisible(0, 1)).assertFalse();
+      expect(isGridVisible(50, -1)).assertFalse();
+    });
+
+    it('uses measured vp labels and keeps the full chair label outside its footprint', 0, () => {
+      expect(canvasLabelFont(false)).assertEqual('10vp sans-serif');
+      expect(canvasLabelFont(true)).assertEqual('bold 12vp sans-serif');
+      const chair: Rect = { x: 86.25, y: 46.25, width: 27.5, height: 27.5 };
+      const canvas: Rect = { x: 0, y: 0, width: 200, height: 120 };
+      const label = resolveCanvasLabel(chair, 32, 18, canvas, [chair], true);
+      expect(label !== null).assertTrue();
+      if (label !== null) {
+        expectClose(label.x, 84);
+        expectClose(label.y, 23.25);
+        expectClose(label.width, 32);
+      }
+      const occupied: Rect = { x: 80, y: 20, width: 45, height: 22 };
+      const below = resolveCanvasLabel(chair, 32, 18, canvas, [chair, occupied], true);
+      expect(below !== null).assertTrue();
+      if (below !== null) {
+        expectClose(below.y, 78.75);
+      }
+      expect(resolveCanvasLabel(chair, 32, 18, canvas, [canvas], true)).assertNull();
+      expect(resolveCanvasLabel(chair, 201, 18, canvas, [], true)).assertNull();
+    });
+
+    it('keeps ordinary names inside the visible booth and outside occupied space', 0, () => {
+      const booth: Rect = { x: 10, y: 20, width: 180, height: 130 };
+      const reception: Rect = { x: 75, y: 30, width: 50, height: 30 };
+      const entry: Rect = { x: 78, y: 63, width: 44, height: 25 };
+      const label = resolveCanvasLabel(reception, 36, 14, booth, [reception, entry], false);
+      expect(label !== null).assertTrue();
+      if (label !== null) {
+        expectClose(label.x, 130);
+        expectClose(label.y, 38);
+      }
+
+      const left: Rect = { x: 30, y: 35, width: 40, height: 20 };
+      const right: Rect = { x: 130, y: 35, width: 40, height: 20 };
+      const occupied: Rect[] = [reception, entry, left, right];
+      expect(resolveCanvasLabel(reception, 36, 14, booth, occupied, false)).assertNull();
+      expect(resolveCanvasLabel(reception, 36, 14, booth, occupied, true) !== null).assertTrue();
+    });
+
+    it('preserves both overlap participants and the entry warning on the selected object', 0, () => {
+      const issues: LayoutIssue[] = [
+        { code: 'OVERLAP', severity: 'warning', message: 'overlap', objectIds: ['first', 'second'] },
+        { code: 'ENTRY_OCCUPIED', severity: 'warning', message: 'entry', objectIds: ['first'] },
+        { code: 'OUT_OF_BOUNDS', severity: 'error', message: 'bounds', objectIds: ['third'] }
+      ];
+      const before: string = JSON.stringify(issues);
+      const appearance = collectCanvasIssues(issues);
+      expect(appearance.get('first')).assertEqual(3);
+      expect(appearance.get('second')).assertEqual(1);
+      expect(appearance.get('third')).assertEqual(4);
+      expect(appearance.has('outside')).assertFalse();
+      expect(JSON.stringify(issues)).assertEqual(before);
+    });
+
   });
 }
