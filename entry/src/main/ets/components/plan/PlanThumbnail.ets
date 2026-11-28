@@ -13,6 +13,9 @@
  */
 
 import {
+  BOOTH_FLOOR, BOOTH_WALL, CANVAS_BACKGROUND, ENTRY_EDGE, ENTRY_FILL, OPEN_EDGE
+} from '../CanvasVisualTheme';
+import {
   BoothPlan,
   BoothTemplate,
   CatalogItem,
@@ -27,15 +30,9 @@ import { getTemplateById } from '../../catalog/BoothTemplates';
 import { getCatalogItemById } from '../../catalog/ObjectCatalogData';
 import { createViewport, worldToScreen } from '../../engine/GeometryEngine';
 import { drawObjectVisual } from '../catalog/ObjectVisuals';
+import { observeObjectImages } from '../catalog/ObjectImageLoader';
 
-const COLOR_THUMB_BG: string = '#FFFEF9';
-const COLOR_BOOTH: string = '#FFFFFF';
-const COLOR_BORDER: string = '#E5EBE7';
-const COLOR_PRIMARY: string = '#247C72';
-const COLOR_ACCENT: string = '#FFB56B';
 const COLOR_TEXT: string = '#263B41';
-const COLOR_WALL: string = '#263B41';
-const COLOR_RESERVED_FILL: string = '#FFF0DF';
 const THUMB_PADDING_VP: number = 8;
 
 /** One template boundary side expressed in world centimetres. */
@@ -280,6 +277,15 @@ export struct PlanThumbnail {
   private canvasHeightVp: number = 0;
   private canvasReady: boolean = false;
   private viewport: Viewport | null = null;
+  private stopObservingImages: () => void = () => {};
+
+  aboutToAppear(): void {
+    this.stopObservingImages = observeObjectImages(this.getUIContext(), () => this.redraw());
+  }
+
+  aboutToDisappear(): void {
+    this.stopObservingImages();
+  }
 
   private handlePlanChanged(): void {
     this.redraw();
@@ -288,8 +294,8 @@ export struct PlanThumbnail {
   build() {
     Canvas(this.context)
       .width('100%')
-      .height(112)
-      .backgroundColor(COLOR_THUMB_BG)
+      .height(124)
+      .backgroundColor(CANVAS_BACKGROUND)
       .borderRadius(10)
       .accessibilityText(this.describePlan())
       .id('plan-thumbnail-' + this.plan.id)
@@ -315,8 +321,19 @@ export struct PlanThumbnail {
     if (!this.canvasReady || this.canvasWidthVp <= 0 || this.canvasHeightVp <= 0) {
       return;
     }
+    this.context.save();
+    try {
+      this.paintPreview();
+    } finally {
+      this.context.restore();
+      this.context.beginPath();
+    }
+  }
+
+  private paintPreview(): void {
+    this.context.beginPath();
     this.context.clearRect(0, 0, this.canvasWidthVp, this.canvasHeightVp);
-    this.context.fillStyle = COLOR_THUMB_BG;
+    this.context.fillStyle = CANVAS_BACKGROUND;
     this.context.fillRect(0, 0, this.canvasWidthVp, this.canvasHeightVp);
     const noDash: number[] = [];
     this.context.setLineDash(noDash);
@@ -353,8 +370,8 @@ export struct PlanThumbnail {
     this.drawBooth(template);
     this.drawReservedAreas(geometry.reservedAreas);
     drawThumbnailObjects(this.context, this.plan, viewport);
-    this.drawSides(geometry.walls, COLOR_WALL, 2.5);
-    this.drawDashedSides(geometry.openSides, COLOR_PRIMARY, 2);
+    this.drawSides(geometry.walls, BOOTH_WALL, 3);
+    this.drawDashedSides(geometry.openSides, OPEN_EDGE, 1.2);
   }
 
   private drawBooth(template: BoothTemplate): void {
@@ -366,13 +383,8 @@ export struct PlanThumbnail {
     }
     const width: number = bottomRight.x - topLeft.x;
     const height: number = bottomRight.y - topLeft.y;
-    this.context.fillStyle = COLOR_BOOTH;
+    this.context.fillStyle = BOOTH_FLOOR;
     this.context.fillRect(topLeft.x, topLeft.y, width, height);
-    this.context.strokeStyle = COLOR_BORDER;
-    this.context.lineWidth = 1;
-    const noDash: number[] = [];
-    this.context.setLineDash(noDash);
-    this.context.strokeRect(topLeft.x, topLeft.y, width, height);
   }
 
   private drawReservedAreas(areas: Rect[]): void {
@@ -381,11 +393,9 @@ export struct PlanThumbnail {
       if (screen === null) {
         continue;
       }
-      this.context.fillStyle = COLOR_RESERVED_FILL;
+      this.context.fillStyle = ENTRY_FILL;
       this.context.fillRect(screen.x, screen.y, screen.width, screen.height);
-      const dashed: number[] = [3, 2];
-      this.context.setLineDash(dashed);
-      this.context.strokeStyle = COLOR_ACCENT;
+      this.context.strokeStyle = ENTRY_EDGE;
       this.context.lineWidth = 1;
       this.context.strokeRect(screen.x, screen.y, screen.width, screen.height);
     }
@@ -404,7 +414,7 @@ export struct PlanThumbnail {
 
   private drawDashedSides(segments: TemplateSideSegment[], color: string,
     lineWidth: number): void {
-    const dashed: number[] = [4, 3];
+    const dashed: number[] = [5, 4];
     this.context.setLineDash(dashed);
     this.context.strokeStyle = color;
     this.context.lineWidth = lineWidth;
@@ -457,7 +467,7 @@ export struct PlanThumbnail {
   }
 
   private drawCenteredMessage(message: string): void {
-    this.context.font = '12px sans-serif';
+    this.context.font = '12vp sans-serif';
     this.context.fillStyle = COLOR_TEXT;
     this.context.textAlign = 'center';
     this.context.textBaseline = 'middle';
